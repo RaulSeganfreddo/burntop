@@ -1,0 +1,10 @@
+/.local/
+/.scratch/
+/samples/
+/burntop
+.env*
+*.db
+*.db-*
+config.toml
+*.log
+/.claude/settings.local.json
