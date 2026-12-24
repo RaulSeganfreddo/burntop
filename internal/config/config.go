@@ -37,15 +37,18 @@ type Config struct {
 // Provider is the settings of one provider.
 type Provider struct {
 	ID      string
+	Name    string // as shown to the user
 	Enabled bool
 	Mode    string // auto, sub, payg or both
 	Keys    []Key  // at least one if the provider is enabled
 }
 
-var known = []struct{ id, env string }{
-	{"nanogpt", "NANOGPT_API_KEY"},
-	{"deepseek", "DEEPSEEK_API_KEY"},
-	{"mistral", "MISTRAL_API_KEY"},
+type knownProvider struct{ id, name, env string }
+
+var known = []knownProvider{
+	{"nanogpt", "NanoGPT", "NANOGPT_API_KEY"},
+	{"deepseek", "DeepSeek", "DEEPSEEK_API_KEY"},
+	{"mistral", "Mistral", "MISTRAL_API_KEY"},
 }
 
 var (
@@ -102,9 +105,9 @@ func Load(path string) (Config, error) {
 
 	var cfg Config
 	for _, k := range known {
-		p := Provider{ID: k.id, Mode: "auto"}
+		p := Provider{ID: k.id, Name: k.name, Mode: "auto"}
 		if settings, ok := f.Providers[k.id]; ok {
-			if p, err = settings.provider(k.id, k.env); err != nil {
+			if p, err = settings.provider(k); err != nil {
 				return Config{}, err
 			}
 		}
@@ -117,7 +120,7 @@ func defaults() Config {
 	cfg := Config{Default: true}
 	for _, k := range known {
 		cfg.Providers = append(cfg.Providers, Provider{
-			ID: k.id, Enabled: true, Mode: "auto", Keys: []Key{{Env: k.env}},
+			ID: k.id, Name: k.name, Enabled: true, Mode: "auto", Keys: []Key{{Env: k.env}},
 		})
 	}
 	return cfg
@@ -197,7 +200,7 @@ func parse(data []byte) (file, error) {
 	}
 
 	for name := range f.Providers {
-		if !slices.ContainsFunc(known, func(k struct{ id, env string }) bool { return k.id == name }) {
+		if !slices.ContainsFunc(known, func(k knownProvider) bool { return k.id == name }) {
 			return file{}, errors.New("unknown provider: the known ones are nanogpt, deepseek and mistral")
 		}
 	}
@@ -229,8 +232,9 @@ func hasCapitals(value any) bool {
 }
 
 // provider checks the settings of a provider that is in the file.
-func (s fileProvider) provider(id, env string) (Provider, error) {
-	p := Provider{ID: id, Enabled: s.Enabled == nil || *s.Enabled, Mode: "auto"}
+func (s fileProvider) provider(k knownProvider) (Provider, error) {
+	id := k.id
+	p := Provider{ID: id, Name: k.name, Enabled: s.Enabled == nil || *s.Enabled, Mode: "auto"}
 	fail := func(problem string) (Provider, error) {
 		return Provider{}, fmt.Errorf("%s: %s", id, problem)
 	}
@@ -274,7 +278,7 @@ func (s fileProvider) provider(id, env string) (Provider, error) {
 	}
 
 	if len(p.Keys) == 0 {
-		p.Keys = []Key{{Env: env}}
+		p.Keys = []Key{{Env: k.env}}
 	}
 	return p, nil
 }

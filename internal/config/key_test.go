@@ -130,3 +130,14 @@ func TestKeyCommandOutputLimit(t *testing.T) {
 		t.Errorf("got %d bytes, %v", len(got), err)
 	}
 }
+
+func TestCredentials(t *testing.T) {
+	p := Provider{Keys: []Key{{Label: "chat", Env: "GOOD"}, {Label: "coding", Env: "MISSING"}}}
+	got := p.Credentials(t.Context(), func(name string) string { return map[string]string{"GOOD": secret}[name] })
+	if len(got) != 2 || got[0] != (Credential{Label: "chat", Key: secret}) {
+		t.Fatalf("got %d credentials, the first one wrong or missing", len(got))
+	}
+	if got[1].Label != "coding" || got[1].Key != "" || !errors.Is(got[1].Err, ErrNotSet) {
+		t.Errorf("second credential: %q, %v", got[1].Label, got[1].Err)
+	}
+}

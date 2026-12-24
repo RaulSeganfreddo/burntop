@@ -2,7 +2,7 @@
 
 btop for your AI usage and spend: a terminal dashboard that shows how much is left on your AI subscriptions and how much your pay-as-you-go APIs are costing.
 
-> **Early development.** The dashboard does not exist yet. For now there is only `burntop doctor`, which checks that the sources answer.
+> **Early development.** The dashboard does not exist yet. For now burntop reads NanoGPT, DeepSeek and Mistral, saves the values and prints them.
 
 ## Planned for the first version
 
@@ -20,9 +20,15 @@ You need Go 1.26 or later. Linux is the first target.
 ```sh
 go build -o burntop .
 ./burntop doctor
+./burntop collect
+./burntop status
 ```
 
-Without a configuration file, `doctor` reads the keys from `NANOGPT_API_KEY`, `DEEPSEEK_API_KEY` and `MISTRAL_API_KEY`, and skips the providers whose key is not set. It reports the HTTP status, field names and types, never keys or values. Its requests do not use any model.
+- `doctor` checks that every source answers.
+- `collect` reads balance, spend and quotas once and saves them. You can run it from a timer: it prints no values, and exits with an error if something could not be read.
+- `status` shows the saved values with their age, without using the network.
+
+Without a configuration file, burntop reads the keys from `NANOGPT_API_KEY`, `DEEPSEEK_API_KEY` and `MISTRAL_API_KEY`, and skips the providers whose key is not set. `doctor` reports the HTTP status, field names and types, never keys or values. No request uses a model.
 
 ## Configuration
 
@@ -53,7 +59,7 @@ key_command = ["pass", "show", "nanogpt/chat"]
 
 The file can start programs, so burntop refuses it if it belongs to a user other than you or root, or if others have permission to write to it. After creating it, run `chmod 600` on it.
 
-With a configuration file, `doctor` exits with an error if it cannot get one of the keys, but it still tries the others.
+With a configuration file, `doctor` and `collect` exit with an error if they cannot get one of the keys, but they still try the others.
 
 To store a key in the system keyring (KWallet or GNOME Keyring), run this and paste the key when asked:
 
@@ -63,9 +69,17 @@ secret-tool store --label="burntop: DeepSeek" service burntop key deepseek
 
 Prefer `key_command` to variables exported for your whole session: every program you start could read them, and some, such as Mistral's Vibe CLI, would use them instead of their own key.
 
+## What the numbers mean
+
+- NanoGPT reports the spend of each key, so spend made with keys that are not in the configuration is not counted. Balance and subscription belong to the whole account.
+- When you remove a key from the configuration, what it had already spent still counts, until it is more than 30 days old. If you give a key a new label, its history follows it.
+- DeepSeek reports only the balance. Its spend is an estimate, marked with `~`: a drop between two reads counts as spend. A top-up between two reads hides the spend in between, and the spend before the first read is unknown.
+- Days start at midnight UTC, because NanoGPT counts them that way.
+- When a source cannot be read, its last value stays, with its age. `unknown` means that burntop does not know, never zero, and a `+` after an amount means that some of the spend may be missing.
+
 ## Privacy
 
-burntop never writes API keys to its output, logs or database. From local logs it will read only identifiers, model names, timestamps and token counts, never messages.
+Everything stays in `~/.local/share/burntop/usage.db`, or `$XDG_DATA_HOME/burntop/usage.db` if that variable is set. Only you can read that file. burntop never writes API keys to its output, logs or database. From local logs it will read only identifiers, model names, timestamps and token counts, never messages.
 
 ## License
 

@@ -25,6 +25,24 @@ type Key struct {
 	Command []string // program and arguments that print the key
 }
 
+// Credential is a key that was asked for: the key, or why there is none.
+type Credential struct {
+	Label string
+	Key   string
+	Err   error // as returned by Key.Get
+}
+
+// Credentials gets the keys of the provider one at a time, so that a locked
+// keyring asks for its password once. The keys are only kept in memory.
+func (p Provider) Credentials(ctx context.Context, getenv func(string) string) []Credential {
+	var credentials []Credential
+	for _, k := range p.Keys {
+		key, err := k.Get(ctx, getenv)
+		credentials = append(credentials, Credential{Label: k.Label, Key: key, Err: err})
+	}
+	return credentials
+}
+
 // ErrNotSet reports an environment variable that is not set.
 var ErrNotSet = errors.New("not set")
 

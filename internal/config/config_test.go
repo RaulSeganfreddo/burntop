@@ -52,9 +52,9 @@ func TestNoFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Config{Default: true, Providers: []Provider{
-		{ID: "nanogpt", Enabled: true, Mode: "auto", Keys: []Key{{Env: "NANOGPT_API_KEY"}}},
-		{ID: "deepseek", Enabled: true, Mode: "auto", Keys: []Key{{Env: "DEEPSEEK_API_KEY"}}},
-		{ID: "mistral", Enabled: true, Mode: "auto", Keys: []Key{{Env: "MISTRAL_API_KEY"}}},
+		{ID: "nanogpt", Name: "NanoGPT", Enabled: true, Mode: "auto", Keys: []Key{{Env: "NANOGPT_API_KEY"}}},
+		{ID: "deepseek", Name: "DeepSeek", Enabled: true, Mode: "auto", Keys: []Key{{Env: "DEEPSEEK_API_KEY"}}},
+		{ID: "mistral", Name: "Mistral", Enabled: true, Mode: "auto", Keys: []Key{{Env: "MISTRAL_API_KEY"}}},
 	}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
@@ -84,12 +84,12 @@ key_env = "MADEUP_CHAT"
 		t.Fatal(err)
 	}
 	want := Config{Providers: []Provider{
-		{ID: "nanogpt", Enabled: true, Mode: "auto", Keys: []Key{
+		{ID: "nanogpt", Name: "NanoGPT", Enabled: true, Mode: "auto", Keys: []Key{
 			{Label: "coding", Command: []string{"madeup-manager", "show", "coding"}},
 			{Label: "chat", Env: "MADEUP_CHAT"},
 		}},
-		{ID: "deepseek", Mode: "auto"},
-		{ID: "mistral", Mode: "both", Keys: []Key{{Command: []string{"/usr/bin/madeup-manager", "show", "mistral"}}}},
+		{ID: "deepseek", Name: "DeepSeek", Mode: "auto"},
+		{ID: "mistral", Name: "Mistral", Mode: "both", Keys: []Key{{Command: []string{"/usr/bin/madeup-manager", "show", "mistral"}}}},
 	}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)

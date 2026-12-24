@@ -5,25 +5,18 @@ package doctor
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"slices"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/RaulSeganfreddo/burntop/internal/api"
 	"github.com/RaulSeganfreddo/burntop/internal/config"
-)
-
-const (
-	requestTimeout = 10 * time.Second
-	maxBody        = 4 << 20
 )
 
 // Options replaces the outside world in tests. The zero value uses the real one.
@@ -41,9 +34,7 @@ type result struct {
 
 // keyRun is what happened with one key of a provider.
 type keyRun struct {
-	label   string
-	key     string
-	err     error    // why there is no key
+	config.Credential
 	results []result // one per source, if there is a key
 }
 
@@ -58,13 +49,7 @@ func Run(ctx context.Context, w io.Writer, cfg config.Config, opts Options) bool
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	client := &http.Client{
-		Transport: opts.Transport,
-		// A redirect could carry the key to another host: report it instead.
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := api.New(opts.Transport)
 
 	fmt.Fprintln(w, "Status, field names and types only. Keys and values are never shown.")
 	fmt.Fprintln(w, "Before sharing this report, check the key labels, the variable names\nand the fields marked \"not documented\".")
@@ -73,9 +58,8 @@ func Run(ctx context.Context, w io.Writer, cfg config.Config, opts Options) bool
 	list := providers(opts.Now())
 	runs := make([][]keyRun, len(list))
 	for i, p := range list {
-		for _, k := range keysOf(cfg, p.id) {
-			key, err := k.Get(ctx, opts.Getenv)
-			runs[i] = append(runs[i], keyRun{label: k.Label, key: key, err: err})
+		for _, c := range settingsOf(cfg, p.id).Credentials(ctx, opts.Getenv) {
+			runs[i] = append(runs[i], keyRun{Credential: c})
 		}
 	}
 
@@ -83,12 +67,12 @@ func Run(ctx context.Context, w io.Writer, cfg config.Config, opts Options) bool
 	for i, p := range list {
 		for n := range runs[i] {
 			run := &runs[i][n]
-			if run.err != nil {
+			if run.Err != nil {
 				continue
 			}
 			run.results = make([]result, len(p.sources))
 			for j, src := range p.sources {
-				wg.Go(func() { run.results[j] = try(ctx, client, src, run.key) })
+				wg.Go(func() { run.results[j] = try(ctx, client, src, run.Key) })
 			}
 		}
 	}
@@ -102,15 +86,15 @@ func Run(ctx context.Context, w io.Writer, cfg config.Config, opts Options) bool
 		}
 		for n, run := range runs[i] {
 			heading := p.name
-			if run.label != "" {
-				heading += fmt.Sprintf(", key %q", run.label)
+			if run.Label != "" {
+				heading += fmt.Sprintf(", key %q", run.Label)
 			}
 			fmt.Fprintf(w, "\n%s\n", heading)
-			if run.err != nil {
-				fmt.Fprintf(w, "  skipped: %v\n", run.err)
+			if run.Err != nil {
+				fmt.Fprintf(w, "  skipped: %v\n", run.Err)
 				// Without a file nobody asked for this provider, so having
 				// no key for it is fine.
-				ok = ok && cfg.Default && errors.Is(run.err, config.ErrNotSet)
+				ok = ok && cfg.Default && errors.Is(run.Err, config.ErrNotSet)
 				continue
 			}
 			for j, src := range p.sources {
@@ -130,14 +114,14 @@ func Run(ctx context.Context, w io.Writer, cfg config.Config, opts Options) bool
 	return ok
 }
 
-// keysOf returns the keys of a provider, or nothing if it is off.
-func keysOf(cfg config.Config, id string) []config.Key {
+// settingsOf returns the settings of a provider, without keys if it is off.
+func settingsOf(cfg config.Config, id string) config.Provider {
 	for _, p := range cfg.Providers {
 		if p.ID == id && p.Enabled {
-			return p.Keys
+			return p
 		}
 	}
-	return nil
+	return config.Provider{}
 }
 
 // sameAnswer looks for an earlier key that got the same successful answer from
@@ -148,38 +132,31 @@ func sameAnswer(earlier []keyRun, j int, res result) (string, bool) {
 	}
 	for _, run := range earlier {
 		if run.results != nil && run.results[j].ok && slices.Equal(run.results[j].lines, res.lines) {
-			return run.label, true
+			return run.Label, true
 		}
 	}
 	return "", false
 }
 
-func try(ctx context.Context, client *http.Client, src source, key string) result {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
+func try(ctx context.Context, client *api.Client, src source, key string) result {
+	header := http.Header{}
+	src.auth(header, key)
 
-	req, err := http.NewRequestWithContext(ctx, src.method, src.url, nil)
-	if err != nil {
-		return result{lines: []string{"invalid request"}}
-	}
-	req.URL.RawQuery = src.query.Encode()
-	req.Header.Set("Accept", "application/json")
-	src.auth(req.Header, key)
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return result{lines: []string{"no answer: " + describeError(err)}}
-	}
-	defer resp.Body.Close()
-
-	success := resp.StatusCode == http.StatusOK
-	lines := []string{describeStatus(resp.StatusCode)}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	status, body, err := client.Do(ctx, src.method, src.url, src.query, header)
 	switch {
-	case err != nil:
-		return result{lines: append(lines, "body not read: "+describeError(err))}
-	case len(body) > maxBody:
+	case errors.Is(err, api.ErrInvalidRequest):
+		return result{lines: []string{err.Error()}}
+	case status == 0:
+		return result{lines: []string{"no answer: " + err.Error()}}
+	}
+
+	success := status == http.StatusOK
+	lines := []string{describeStatus(status)}
+	switch {
+	case errors.Is(err, api.ErrTooLarge):
 		return result{lines: append(lines, "body too large, ignored")}
+	case err != nil:
+		return result{lines: append(lines, "body not read: "+err.Error())}
 	case len(bytes.TrimSpace(body)) == 0:
 		return result{lines: append(lines, "empty body")}
 	}
@@ -219,23 +196,4 @@ func describeStatus(code int) string {
 		return text + ": redirect not followed"
 	}
 	return text
-}
-
-// describeError uses fixed messages: the original ones can include local
-// addresses, and this report is meant to be shared.
-func describeError(err error) string {
-	var dns *net.DNSError
-	var cert *tls.CertificateVerificationError
-	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		return "timed out"
-	case errors.As(err, &dns):
-		return "DNS lookup failed"
-	case errors.As(err, &cert):
-		return "TLS certificate rejected"
-	case errors.Is(err, syscall.ECONNREFUSED):
-		return "connection refused"
-	default:
-		return "network error"
-	}
 }

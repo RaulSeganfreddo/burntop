@@ -1,0 +1,205 @@
+package provider
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/RaulSeganfreddo/burntop/internal/api"
+	"github.com/RaulSeganfreddo/burntop/internal/config"
+	"github.com/RaulSeganfreddo/burntop/internal/money"
+)
+
+// The fixed texts of Read.Problem. Network errors keep the texts of the client.
+const (
+	accessDenied     = "access denied"
+	tooManyRequests  = "too many requests"
+	unexpectedAnswer = "unexpected answer"
+	noKey            = "no key"
+)
+
+// maxName is how many characters are kept of a name taken from an answer.
+const maxName = 100
+
+// What an answer can say at most. Anything above is a mistake, and adding up
+// such numbers could overflow and hide the good ones.
+const (
+	maxAmount  = 1_000_000 * money.Unit
+	maxCount   = 1_000_000_000_000
+	maxPercent = 100_000
+	maxItems   = 16 // quotas or currencies
+	maxRows    = 10_000
+)
+
+var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
+
+// New returns the adapter of a provider, or nil if there is none with that ID.
+// now is called by several goroutines at once.
+func New(id string, client *api.Client, credentials []config.Credential, now func() time.Time) Provider {
+	a := adapter{client: client, credentials: credentials, now: now}
+	switch id {
+	case "nanogpt":
+		return nanoGPT{a}
+	case "deepseek":
+		return deepSeek{a}
+	case "mistral":
+		return mistral{a}
+	}
+	return nil
+}
+
+// adapter is what every provider needs to read its sources.
+type adapter struct {
+	client      *api.Client
+	credentials []config.Credential
+	now         func() time.Time
+}
+
+// source is one request and how to read its answer.
+type source struct {
+	name   string // one of the Source constants
+	method string
+	url    string
+	query  url.Values
+	header func(key string) http.Header
+	// parse puts the data of the body in the Read. It returns false if the
+	// body is not what the documentation says.
+	parse func(body []byte, r *Read) bool
+}
+
+func bearer(key string) http.Header {
+	return http.Header{"Authorization": {"Bearer " + key}}
+}
+
+// read tries a source with one key.
+func (a adapter) read(ctx context.Context, src source, c config.Credential) Read {
+	if c.Err != nil {
+		return Read{Source: src.name, At: a.now(), Problem: c.Err.Error()}
+	}
+
+	status, body, err := a.client.Do(ctx, src.method, src.url, src.query, src.header(c.Key))
+	read := Read{Source: src.name, At: a.now()}
+	switch {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		read.Problem = accessDenied
+	case status == http.StatusTooManyRequests:
+		read.Problem = tooManyRequests
+	case status != 0 && status/100 != 2:
+		read.Problem = fmt.Sprintf("HTTP %d", status)
+	case err != nil:
+		read.Problem = err.Error()
+	case status != http.StatusOK:
+		read.Problem = unexpectedAnswer
+	default:
+		// Parse into a copy, so that a bad answer leaves no data behind.
+		data := read
+		if !src.parse(body, &data) {
+			read.Problem = unexpectedAnswer
+			return read
+		}
+		return data
+	}
+	return read
+}
+
+// account reads a source that belongs to the account and not to one key: with
+// the first usable key, moving on to the next only if access is denied. If no
+// key works, the Read has the first problem, and one with a request rather than
+// one with getting a key.
+func (a adapter) account(ctx context.Context, src source) Read {
+	var request, credential string
+	for _, c := range a.credentials {
+		read := a.read(ctx, src, c)
+		if read.Problem == "" {
+			return read
+		}
+		if c.Err != nil {
+			credential = cmp.Or(credential, read.Problem)
+			continue
+		}
+		request = cmp.Or(request, read.Problem)
+		if read.Problem != accessDenied {
+			break
+		}
+	}
+	return Read{Source: src.name, At: a.now(), Problem: cmp.Or(request, credential, noKey)}
+}
+
+// text makes a name from an answer safe to keep. It will be printed on a
+// terminal, and a server could put a key in it.
+func (a adapter) text(s string) (string, bool) {
+	s = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, s))
+	// Before cutting, so that no part of a key is left.
+	for _, c := range a.credentials {
+		if c.Key != "" && strings.Contains(s, c.Key) {
+			return "", false
+		}
+	}
+	if runes := []rune(s); len(runes) > maxName {
+		s = string(runes[:maxName])
+	}
+	return s, s != ""
+}
+
+// The helpers below take the text of a JSON value, so that no amount goes
+// through a float. An empty text is a field that is missing or null.
+
+// amount reads an amount that can be negative.
+func amount(s string) (money.Micros, bool) {
+	m, err := money.Parse(s)
+	return m, err == nil && m >= -maxAmount && m <= maxAmount
+}
+
+// cost reads an amount that cannot be negative.
+func cost(n json.Number) (money.Micros, bool) {
+	m, ok := amount(string(n))
+	return m, ok && m >= 0
+}
+
+// whole reads a whole number that cannot be negative.
+func whole(n json.Number) (int64, bool) {
+	v, err := strconv.ParseInt(string(n), 10, 64)
+	return v, err == nil && v >= 0
+}
+
+// count reads how many there are of something.
+func count(n json.Number) (int64, bool) {
+	v, ok := whole(n)
+	return v, ok && v <= maxCount
+}
+
+// optionalCount is count for a number that can be unknown.
+func optionalCount(n json.Number) (*int64, bool) {
+	if n == "" {
+		return nil, true
+	}
+	v, ok := count(n)
+	return &v, ok
+}
+
+// percent reads a percentage that can be unknown, multiplying it by scale.
+func percent(n json.Number, scale float64) (*float64, bool) {
+	if n == "" {
+		return nil, true
+	}
+	v, err := strconv.ParseFloat(string(n), 64)
+	v *= scale
+	// Written so that it is false for NaN too.
+	if err != nil || !(v >= 0 && v <= maxPercent) {
+		return nil, false
+	}
+	return &v, true
+}
