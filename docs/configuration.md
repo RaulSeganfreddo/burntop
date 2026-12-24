@@ -64,7 +64,7 @@ Each one has a table `[providers.<name>]`. Its name, its default variable and th
 
 ## Store a key in the system keyring
 
-With KWallet or GNOME Keyring, use `secret-tool`, which comes with libsecret. Run this and paste the key when asked:
+With KWallet or GNOME Keyring, use `secret-tool`. On Debian, Ubuntu and Mint it is in the package `libsecret-tools`, elsewhere usually in `libsecret`. Run this and paste the key when asked:
 
 ```sh
 secret-tool store --label="burntop: DeepSeek" service burntop key deepseek

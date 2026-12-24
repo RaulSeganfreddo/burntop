@@ -38,13 +38,26 @@ burntop only reads usage and billing: none of its requests calls a model.
 
 ## Install
 
-You need [Go](https://go.dev/dl/) 1.26 or later.
+You need [Go](https://go.dev/dl/) 1.26.12 or later.
 
 ```sh
 go install github.com/RaulSeganfreddo/burntop@latest
 ```
 
 This puts `burntop` in `~/go/bin`, or in `$GOBIN` if you set it. If your shell does not find it, add that directory to your `PATH`.
+
+<details>
+<summary>Your distribution has an older Go</summary>
+
+If `go version` says 1.21 or later, this downloads the right version to build burntop, and leaves yours as it is:
+
+```sh
+GOTOOLCHAIN=auto go install github.com/RaulSeganfreddo/burntop@latest
+```
+
+If it is older than that, install Go from [go.dev](https://go.dev/dl/).
+
+</details>
 
 <details>
 <summary>Build it from source</summary>
@@ -57,7 +70,7 @@ go build -o ~/.local/bin/burntop .
 
 </details>
 
-Linux is the supported system. burntop also builds for macOS, but nobody has tried it there yet. It does not build for Windows.
+Linux is the supported system, and any distribution should do. burntop also builds for macOS, but nobody has tried it there yet. It does not build for Windows.
 
 ## Quick start
 
