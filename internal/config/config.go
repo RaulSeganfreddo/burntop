@@ -31,7 +31,7 @@ const (
 // Config is what the user asked for.
 type Config struct {
 	Default   bool       // there is no file: these are the built-in settings
-	Providers []Provider // fixed order: nanogpt, deepseek, mistral
+	Providers []Provider // fixed order: claude, nanogpt, deepseek, mistral
 }
 
 // Provider is the settings of one provider.
@@ -40,15 +40,31 @@ type Provider struct {
 	Name    string // as shown to the user
 	Enabled bool
 	Mode    string // auto, sub, payg or both
-	Keys    []Key  // at least one if the provider is enabled
+	Keys    []Key  // at least one if the provider is enabled and takes a key
+	Plan    string // for a provider that does not report its own
 }
 
-type knownProvider struct{ id, name, env string }
+// The fixed facts about a provider. One without env takes no key: its values
+// are not read by burntop but sent to it, and hint says how.
+type knownProvider struct{ id, name, env, hint string }
+
+const collectHint = "run burntop collect"
 
 var known = []knownProvider{
-	{"nanogpt", "NanoGPT", "NANOGPT_API_KEY"},
-	{"deepseek", "DeepSeek", "DEEPSEEK_API_KEY"},
-	{"mistral", "Mistral", "MISTRAL_API_KEY"},
+	{"claude", "Claude Code", "", "run burntop setup claude, then use Claude Code"},
+	{"nanogpt", "NanoGPT", "NANOGPT_API_KEY", collectHint},
+	{"deepseek", "DeepSeek", "DEEPSEEK_API_KEY", collectHint},
+	{"mistral", "Mistral", "MISTRAL_API_KEY", collectHint},
+}
+
+// Hint tells the user how to get the first values of the provider.
+func (p Provider) Hint() string {
+	for _, k := range known {
+		if k.id == p.ID {
+			return k.hint
+		}
+	}
+	return ""
 }
 
 var (
@@ -65,6 +81,7 @@ type file struct {
 type fileProvider struct {
 	Enabled *bool   `toml:"enabled"`
 	Mode    *string `toml:"mode"`
+	Plan    *string `toml:"plan"`
 	keyOrigin
 	Keys []fileKey `toml:"keys"`
 }
@@ -89,7 +106,8 @@ func DefaultPath() (string, error) {
 }
 
 // Load reads and checks the file at path. A missing file gives the default
-// configuration: every provider on, with its key in the usual variable.
+// configuration: every provider on, with its key, if any, in the usual
+// variable.
 func Load(path string) (Config, error) {
 	data, err := read(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -119,9 +137,11 @@ func Load(path string) (Config, error) {
 func defaults() Config {
 	cfg := Config{Default: true}
 	for _, k := range known {
-		cfg.Providers = append(cfg.Providers, Provider{
-			ID: k.id, Name: k.name, Enabled: true, Mode: "auto", Keys: []Key{{Env: k.env}},
-		})
+		p := Provider{ID: k.id, Name: k.name, Enabled: true, Mode: "auto"}
+		if k.env != "" {
+			p.Keys = []Key{{Env: k.env}}
+		}
+		cfg.Providers = append(cfg.Providers, p)
 	}
 	return cfg
 }
@@ -201,7 +221,7 @@ func parse(data []byte) (file, error) {
 
 	for name := range f.Providers {
 		if !slices.ContainsFunc(known, func(k knownProvider) bool { return k.id == name }) {
-			return file{}, errors.New("unknown provider: the known ones are nanogpt, deepseek and mistral")
+			return file{}, errors.New("unknown provider: the known ones are claude, nanogpt, deepseek and mistral")
 		}
 	}
 
@@ -245,7 +265,23 @@ func (s fileProvider) provider(k knownProvider) (Provider, error) {
 		p.Mode = *s.Mode
 	}
 
+	if s.Plan != nil {
+		switch {
+		case id != "claude":
+			return fail("only claude can have a plan: the others report theirs")
+		case !validLabel(*s.Plan):
+			return fail(fmt.Sprintf("plan must have 1 to %d printable characters", maxLabel))
+		}
+		p.Plan = *s.Plan
+	}
+
 	direct := s.KeyEnv != nil || s.KeyCommand != nil
+	if k.env == "" {
+		if direct || s.Keys != nil {
+			return fail("it has no key: remove key_env, key_command and keys")
+		}
+		return p, nil
+	}
 	switch {
 	case s.Keys != nil && id != "nanogpt":
 		return fail("only nanogpt can have a list of keys")

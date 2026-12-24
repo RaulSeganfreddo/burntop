@@ -29,7 +29,7 @@ func Write(w io.Writer, providers []Provider, now time.Time) error {
 		}
 		fmt.Fprintln(&out, strings.TrimSpace(p.Name+"  "+kind(p)))
 		if len(p.Reads) == 0 {
-			fmt.Fprintln(&out, "  no data yet: run burntop collect")
+			fmt.Fprintf(&out, "  no data yet: %s\n", p.Hint)
 			continue
 		}
 
@@ -93,7 +93,7 @@ func kind(p Provider) string {
 	payg := len(p.Balances) > 0 || len(p.Spend) > 0
 	switch {
 	case p.Subscription == nil && !payg:
-		return ""
+		return p.Plan
 	case p.Subscription == nil:
 		return "PAYG"
 	case p.Subscription.State == provider.SubUnknown:
@@ -104,6 +104,8 @@ func kind(p Provider) string {
 		return "Sub+PAYG"
 	case p.Subscription.Plan != "":
 		return p.Subscription.Plan
+	case p.Plan != "":
+		return p.Plan
 	}
 	return string(p.Subscription.State)
 }

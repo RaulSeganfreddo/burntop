@@ -2,7 +2,7 @@
 
 btop for your AI usage and spend: a terminal dashboard that shows how much is left on your AI subscriptions and how much your pay-as-you-go APIs are costing.
 
-> **Early development.** The dashboard does not exist yet. For now burntop reads NanoGPT, DeepSeek and Mistral, saves the values and prints them.
+> **Early development.** The dashboard does not exist yet. For now burntop reads NanoGPT, DeepSeek, Mistral and the limits of Claude Code, saves the values and prints them.
 
 ## Planned for the first version
 
@@ -68,6 +68,26 @@ secret-tool store --label="burntop: DeepSeek" service burntop key deepseek
 ```
 
 Prefer `key_command` to variables exported for your whole session: every program you start could read them, and some, such as Mistral's Vibe CLI, would use them instead of their own key.
+
+## Claude Code
+
+Claude Code sends the usage of its subscription limits to the command of its [status line](https://code.claude.com/docs/en/statusline). burntop can listen there:
+
+```sh
+go build -o ~/.local/bin/burntop .
+~/.local/bin/burntop setup claude
+```
+
+`setup claude` shows the change to `~/.claude/settings.json`, asks before making it and keeps a private copy of the old file next to the database. If you already have a status line, it keeps working as before: burntop runs it with the same input. Put the program where it will stay, because Claude Code will run it from there. If you move it, run `setup claude` again.
+
+If you have a configuration file, turn Claude Code on there too:
+
+```toml
+[providers.claude]
+plan = "Pro" # only shown, any text you like
+```
+
+From the JSON that Claude Code sends, burntop saves only the two limits, the session identifier and the time spent waiting for answers, which tells new data from old. It does not use your Claude login. The limits update only while you use Claude Code, so check their age.
 
 ## What the numbers mean
 

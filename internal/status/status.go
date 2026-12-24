@@ -20,6 +20,8 @@ var Periods = [...]int{1, 7, 30}
 // Provider is the state of one provider.
 type Provider struct {
 	ID, Name string
+	Plan     string // from the configuration, if the store has none
+	Hint     string // how to get the first values
 	store.View
 	Spend []Spend // by currency; empty if nothing is known about the spend
 }
@@ -75,7 +77,7 @@ func Load(ctx context.Context, cfg config.Config, st *store.Store, now time.Time
 			continue
 		}
 
-		current := Provider{ID: p.ID, Name: p.Name, View: view}
+		current := Provider{ID: p.ID, Name: p.Name, Plan: p.Plan, Hint: p.Hint(), View: view}
 		if perKey {
 			current.Spend, err = reported(ctx, st, p, view, now)
 		} else {

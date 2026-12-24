@@ -17,35 +17,40 @@ func ptr[T any](v T) *T { return &v }
 func dump(t *testing.T, s *Store) []string {
 	t.Helper()
 	var all []string
-	for _, table := range []string{"reads", "subscriptions", "quota_samples", "balance_samples", "keys", "daily_spend"} {
-		rows, err := list(t.Context(), s.db, func(rows *sql.Rows, line *string) error {
-			columns, err := rows.Columns()
-			if err != nil {
-				return err
-			}
-			values := make([]any, len(columns))
-			for i := range values {
-				values[i] = new(sql.NullString)
-			}
-			err = rows.Scan(values...)
-			*line = table
-			for _, v := range values {
-				n := v.(*sql.NullString)
-				if n.Valid {
-					*line += "|" + n.String
-				} else {
-					*line += "|NULL"
-				}
-			}
-			return err
-		}, "SELECT * FROM "+table)
-		if err != nil {
-			t.Fatal(err)
-		}
-		slices.Sort(rows)
-		all = append(all, rows...)
+	for _, table := range []string{"reads", "subscriptions", "quota_samples", "balance_samples", "keys", "daily_spend", "sessions"} {
+		all = append(all, dumpTable(t, s, table)...)
 	}
 	return all
+}
+
+func dumpTable(t *testing.T, s *Store, table string) []string {
+	t.Helper()
+	rows, err := list(t.Context(), s.db, func(rows *sql.Rows, line *string) error {
+		columns, err := rows.Columns()
+		if err != nil {
+			return err
+		}
+		values := make([]any, len(columns))
+		for i := range values {
+			values[i] = new(sql.NullString)
+		}
+		err = rows.Scan(values...)
+		*line = table
+		for _, v := range values {
+			n := v.(*sql.NullString)
+			if n.Valid {
+				*line += "|" + n.String
+			} else {
+				*line += "|NULL"
+			}
+		}
+		return err
+	}, "SELECT * FROM "+table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(rows)
+	return rows
 }
 
 func quotas(at time.Time, q ...provider.Quota) provider.Read {

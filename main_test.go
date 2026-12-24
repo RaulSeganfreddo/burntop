@@ -8,9 +8,14 @@ import (
 )
 
 func TestRunWithoutAValidCommand(t *testing.T) {
-	for _, args := range [][]string{nil, {"madeup"}, {"doctor", "extra"}} {
+	for _, args := range [][]string{
+		nil, {"madeup"}, {"doctor", "extra"},
+		{"setup"}, {"setup", "madeup"}, {"setup", "claude", "extra"},
+		{"ingest"}, {"ingest", "madeup"}, {"ingest", "claude-statusline", "extra"},
+		{"ingest", "claude-statusline", "--then"}, {"ingest", "claude-statusline", "--then", "true", "extra"},
+	} {
 		var stdout, stderr strings.Builder
-		if code := run(args, &stdout, &stderr); code != 2 {
+		if code := run(args, strings.NewReader(""), &stdout, &stderr); code != 2 {
 			t.Errorf("run(%q) = %d, want 2", args, code)
 		}
 		if stdout.Len() != 0 || !strings.Contains(stderr.String(), "Usage:") {
@@ -19,13 +24,22 @@ func TestRunWithoutAValidCommand(t *testing.T) {
 	}
 }
 
+// isolate points every directory that a command could reach to a temporary one.
+func isolate(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(dir, "data"))
+	return dir
+}
+
 // runWithFile runs a command with this configuration file, in temporary
 // configuration and data directories.
 func runWithFile(t *testing.T, command, content string) (path, stdout, stderr string, code int) {
 	t.Helper()
-	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
-	t.Setenv("XDG_DATA_HOME", filepath.Join(dir, "data"))
+	dir := isolate(t)
 	path = filepath.Join(dir, "burntop", "config.toml")
 	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -34,7 +48,7 @@ func runWithFile(t *testing.T, command, content string) (path, stdout, stderr st
 		t.Fatal(err)
 	}
 	var out, errs strings.Builder
-	code = run([]string{command}, &out, &errs)
+	code = run([]string{command}, strings.NewReader(""), &out, &errs)
 	return path, out.String(), errs.String(), code
 }
 
@@ -65,8 +79,7 @@ func TestStatusAndCollectUseTheDataDirectory(t *testing.T) {
 }
 
 func TestAnUnusableDatabaseIsAnError(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	dir := isolate(t)
 	t.Setenv("XDG_DATA_HOME", dir)
 	path := filepath.Join(dir, "burntop", "usage.db")
 	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
@@ -76,7 +89,7 @@ func TestAnUnusableDatabaseIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr strings.Builder
-	if code := run([]string{"status"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), path) {
+	if code := run([]string{"status"}, strings.NewReader(""), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), path) {
 		t.Errorf("code %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
 }
@@ -86,5 +99,40 @@ func TestDoctorReadsTheConfiguration(t *testing.T) {
 	_, stdout, stderr, code := runWithFile(t, "doctor", "")
 	if code != 0 || stderr != "" || strings.Count(stdout, "not turned on in the configuration") != 3 {
 		t.Errorf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestIngestThenStatus(t *testing.T) {
+	isolate(t)
+	// The reset is far in the future, so that the window is not over.
+	const document = `{"session_id":"made-up","rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":4000000000}}}`
+
+	var stdout, stderr strings.Builder
+	code := run([]string{"ingest", "claude-statusline", "--then", "cat"}, strings.NewReader(document), &stdout, &stderr)
+	if code != 0 || stdout.String() != document || stderr.Len() != 0 {
+		t.Errorf("ingest: code %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	code = run([]string{"status"}, strings.NewReader(""), &stdout, &stderr)
+	for _, want := range []string{"Claude Code", "5h", "24%", "just now"} {
+		if code != 0 || !strings.Contains(stdout.String(), want) {
+			t.Errorf("status: code %d, no %q in %q, stderr %q", code, want, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestClaudeAloneHasNothingToCollect(t *testing.T) {
+	_, stdout, stderr, code := runWithFile(t, "collect", "[providers.claude]\nplan = \"made-up\"\n")
+	if code != 0 || stderr != "" || stdout != "Nothing to read: no provider with an API key is turned on, or no key is set.\n" {
+		t.Errorf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	_, stdout, stderr, code = runWithFile(t, "doctor", "[providers.claude]\n")
+	if code != 0 || stderr != "" || strings.Contains(strings.ToLower(stdout), "claude") {
+		t.Errorf("doctor: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	_, stdout, stderr, code = runWithFile(t, "status", "[providers.claude]\nplan = \"made-up\"\n")
+	want := "Claude Code  made-up\n  no data yet: run burntop setup claude, then use Claude Code\n"
+	if code != 0 || stderr != "" || stdout != want {
+		t.Errorf("status: code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }

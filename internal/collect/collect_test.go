@@ -231,7 +231,7 @@ func TestAProviderThatIsOffIsNotRead(t *testing.T) {
 		{ID: "nanogpt", Name: "NanoGPT", Keys: []config.Key{{Env: "MADEUP_CODING"}}},
 	}}
 	out, done := run(t, cfg, st, apitest.New(t, nil), start)
-	want(t, out, "Nothing to read: no provider is turned on, or no key is set.\n")
+	want(t, out, "Nothing to read: no provider with an API key is turned on, or no key is set.\n")
 	if !done {
 		t.Error("nothing to read reported as a failure")
 	}

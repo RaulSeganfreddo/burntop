@@ -52,6 +52,7 @@ func TestNoFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Config{Default: true, Providers: []Provider{
+		{ID: "claude", Name: "Claude Code", Enabled: true, Mode: "auto"},
 		{ID: "nanogpt", Name: "NanoGPT", Enabled: true, Mode: "auto", Keys: []Key{{Env: "NANOGPT_API_KEY"}}},
 		{ID: "deepseek", Name: "DeepSeek", Enabled: true, Mode: "auto", Keys: []Key{{Env: "DEEPSEEK_API_KEY"}}},
 		{ID: "mistral", Name: "Mistral", Enabled: true, Mode: "auto", Keys: []Key{{Env: "MISTRAL_API_KEY"}}},
@@ -84,6 +85,7 @@ key_env = "MADEUP_CHAT"
 		t.Fatal(err)
 	}
 	want := Config{Providers: []Provider{
+		{ID: "claude", Name: "Claude Code", Mode: "auto"},
 		{ID: "nanogpt", Name: "NanoGPT", Enabled: true, Mode: "auto", Keys: []Key{
 			{Label: "coding", Command: []string{"madeup-manager", "show", "coding"}},
 			{Label: "chat", Env: "MADEUP_CHAT"},
@@ -106,12 +108,12 @@ func TestAProviderWithoutAKeyUsesItsDefaultVariable(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, env := range []string{"NANOGPT_API_KEY", "DEEPSEEK_API_KEY"} {
-			p := cfg.Providers[i]
+			p := cfg.Providers[i+1]
 			if !p.Enabled || !reflect.DeepEqual(p.Keys, []Key{{Env: env}}) {
 				t.Errorf("%q: got %+v", content, p)
 			}
 		}
-		if cfg.Default || cfg.Providers[2].Enabled {
+		if cfg.Default || cfg.Providers[0].Enabled || cfg.Providers[3].Enabled {
 			t.Errorf("%q: got %+v", content, cfg)
 		}
 	}
@@ -122,7 +124,7 @@ func TestEmptyFileTurnsEverythingOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Default || len(cfg.Providers) != 3 {
+	if cfg.Default || len(cfg.Providers) != 4 {
 		t.Fatalf("got %+v", cfg)
 	}
 	for _, p := range cfg.Providers {
@@ -142,8 +144,10 @@ func TestRejects(t *testing.T) {
 		badEnv  = "deepseek: key_env must be the name of an environment variable: capital letters, digits and underscores"
 		badPath = "deepseek: key_command must start with an absolute path or with a program name to look up in PATH"
 		badLine = ": syntax error, repeated setting or value of the wrong type"
-		unknown = "unknown provider: the known ones are nanogpt, deepseek and mistral"
+		unknown = "unknown provider: the known ones are claude, nanogpt, deepseek and mistral"
 		lower   = "unknown setting: setting names are lower case"
+		noKey   = "claude: it has no key: remove key_env, key_command and keys"
+		badPlan = "claude: plan must have 1 to 24 printable characters"
 	)
 	q := `"` + pasted + `"`
 	tests := []struct{ name, content, want string }{
@@ -194,6 +198,15 @@ func TestRejects(t *testing.T) {
 		{"direction override in label", entry + "label = \"a\\u202eb\"\nkey_env = \"MADEUP\"\n", "nanogpt, key 1: label must have"},
 		{"repeated label", entry + good + next + good, "nanogpt, key 2: label already used by another key"},
 
+		// Claude Code takes no key, and only it takes a plan.
+		{"claude with key_env", "[providers.claude]\nkey_env = " + q + "\n", noKey},
+		{"claude with key_command", "[providers.claude]\nkey_command = [" + q + "]\n", noKey},
+		{"claude with keys", "[providers.claude]\nkeys = []\n", noKey},
+		{"plan of another provider", ds + "plan = " + q + "\n", "deepseek: only claude can have a plan"},
+		{"empty plan", "[providers.claude]\nplan = \"\"\n", badPlan},
+		{"long plan", "[providers.claude]\nplan = " + q + "\n", badPlan},
+		{"control character in plan", "[providers.claude]\nplan = \"a\\u001bb\"\n", badPlan},
+
 		// Providers that are off are checked too.
 		{"disabled provider", ds + "enabled = false\nkey_env = " + q + "\n", badEnv},
 	}
@@ -222,7 +235,7 @@ func TestAcceptsALabelOf24Characters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.Providers[0].Keys[0].Label; got != label {
+	if got := cfg.Providers[1].Keys[0].Label; got != label {
 		t.Errorf("label = %q", got)
 	}
 }
@@ -265,7 +278,7 @@ func TestFollowsSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := Load(link)
-	if err != nil || cfg.Default || !cfg.Providers[1].Enabled {
+	if err != nil || cfg.Default || !cfg.Providers[2].Enabled {
 		t.Errorf("got %+v, %v", cfg, err)
 	}
 }
@@ -297,5 +310,24 @@ func TestUnreadableFileIsNotAMissingFile(t *testing.T) {
 	_, err := Load(filepath.Join(writeFile(t, "", 0o600), "config.toml"))
 	if !errors.Is(err, syscall.ENOTDIR) || strings.Contains(err.Error(), "config.toml") {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestPlan(t *testing.T) {
+	cfg, err := load(t, "[providers.claude]\nplan = \"Max 5x\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Provider{ID: "claude", Name: "Claude Code", Enabled: true, Mode: "auto", Plan: "Max 5x"}
+	if !reflect.DeepEqual(cfg.Providers[0], want) {
+		t.Errorf("got %+v, want %+v", cfg.Providers[0], want)
+	}
+}
+
+func TestEveryProviderHasAHint(t *testing.T) {
+	for _, p := range defaults().Providers {
+		if p.Hint() == "" {
+			t.Errorf("%s has no hint", p.ID)
+		}
 	}
 }

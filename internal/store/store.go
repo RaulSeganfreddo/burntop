@@ -91,6 +91,16 @@ CREATE TABLE daily_spend (
 	origin           TEXT    NOT NULL,
 	PRIMARY KEY (provider, key, day, model, currency)
 ) STRICT;
+`, `
+-- What each session sent last, to tell new values from repeated ones.
+CREATE TABLE sessions (
+	provider TEXT    NOT NULL,
+	session  TEXT    NOT NULL,
+	source   TEXT    NOT NULL, -- '' stands for the session itself
+	marker   TEXT    NOT NULL,
+	seen_at  INTEGER NOT NULL,
+	PRIMARY KEY (provider, session, source)
+) STRICT;
 `}
 
 // Store is the open database.

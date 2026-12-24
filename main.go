@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"time"
 
+	"github.com/RaulSeganfreddo/burntop/internal/claude"
 	"github.com/RaulSeganfreddo/burntop/internal/collect"
 	"github.com/RaulSeganfreddo/burntop/internal/config"
 	"github.com/RaulSeganfreddo/burntop/internal/doctor"
@@ -22,14 +24,30 @@ Commands:
   collect  Read every provider that is on and save the values
   status   Show the saved values, without reading them again
   doctor   Try every source and report the outcome, without keys or values
+  setup claude
+           Add burntop to the status line of Claude Code, after asking
+  ingest claude-statusline [--then '<command>']
+           Save the limits that Claude Code sends to the status line, then run
+           the command. Claude Code runs this, not you
 `
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 1 {
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	switch {
+	case slices.Equal(args, []string{"setup", "claude"}):
+		if err := claude.Setup(stdin, stdout, claude.SetupOptions{}); err != nil {
+			fmt.Fprintf(stderr, "burntop: %v\n", err)
+			return 1
+		}
+		return 0
+	case slices.Equal(args, []string{"ingest", "claude-statusline"}):
+		return claude.Ingest(stdin, stdout, stderr, "")
+	case len(args) == 4 && slices.Equal(args[:3], []string{"ingest", "claude-statusline", "--then"}):
+		return claude.Ingest(stdin, stdout, stderr, args[3])
+	case len(args) != 1 || args[0] == "setup" || args[0] == "ingest":
 		fmt.Fprint(stderr, usage)
 		return 2
 	}

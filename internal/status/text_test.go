@@ -70,3 +70,20 @@ func TestKind(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanOfTheConfiguration(t *testing.T) {
+	active := &store.Subscription{Subscription: provider.Subscription{State: provider.SubActive}}
+	for _, c := range []struct {
+		view store.View
+		want string
+	}{
+		{store.View{}, "Max"},
+		{store.View{Subscription: active}, "Max"},
+		// What the provider reports comes first.
+		{store.View{Subscription: &store.Subscription{Subscription: provider.Subscription{State: provider.SubActive, Plan: "Pro"}}}, "Pro"},
+	} {
+		if got := kind(Provider{Plan: "Max", View: c.view}); got != c.want {
+			t.Errorf("kind(%+v) = %q, want %q", c.view, got, c.want)
+		}
+	}
+}

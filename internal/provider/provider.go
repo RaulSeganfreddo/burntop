@@ -25,6 +25,10 @@ const (
 	SourceSubscription = "subscription"
 	SourceQuota        = "quota"
 	SourceSpend        = "spend"
+	// One for each window of Claude Code, so that a window that is missing
+	// keeps its last value.
+	SourceLimit5h = "5h limit"
+	SourceLimit7d = "7d limit"
 )
 
 // Describe names a source for the user, with the label of its key if any.

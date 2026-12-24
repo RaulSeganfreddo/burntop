@@ -41,7 +41,8 @@ func Run(ctx context.Context, w io.Writer, cfg config.Config, st *store.Store, o
 	var adapters []provider.Provider
 	var names []string
 	for _, p := range cfg.Providers {
-		if !p.Enabled {
+		// Without a key there is nothing to read.
+		if !p.Enabled || len(p.Keys) == 0 {
 			continue
 		}
 		credentials := p.Credentials(ctx, opts.Getenv)
@@ -53,7 +54,7 @@ func Run(ctx context.Context, w io.Writer, cfg config.Config, st *store.Store, o
 		names = append(names, p.Name)
 	}
 	if len(adapters) == 0 {
-		fmt.Fprintln(w, "Nothing to read: no provider is turned on, or no key is set.")
+		fmt.Fprintln(w, "Nothing to read: no provider with an API key is turned on, or no key is set.")
 		return true, nil
 	}
 
