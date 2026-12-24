@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,9 +45,10 @@ const (
 var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 
 // New returns the adapter of a provider, or nil if there is none with that ID.
-// now is called by several goroutines at once.
-func New(id string, client *api.Client, credentials []config.Credential, now func() time.Time) Provider {
-	a := adapter{client: client, credentials: credentials, now: now}
+// skip tells which sources not to try, with the label of the key for those that
+// are read once per key. now and skip are called by several goroutines at once.
+func New(id string, client *api.Client, credentials []config.Credential, now func() time.Time, skip func(source, label string) bool) Provider {
+	a := adapter{client: client, credentials: credentials, now: now, skip: skip}
 	switch id {
 	case "nanogpt":
 		return nanoGPT{a}
@@ -58,11 +60,30 @@ func New(id string, client *api.Client, credentials []config.Credential, now fun
 	return nil
 }
 
+// Planned returns what Collect tries if it skips nothing, for keys with these
+// labels: Reads with only their Source and Label.
+func Planned(id string, labels []string) []Read {
+	switch id {
+	case "nanogpt":
+		reads := []Read{{Source: SourceBalance}, {Source: SourceSubscription}}
+		for _, label := range labels {
+			reads = append(reads, Read{Source: SourceSpend, Label: label})
+		}
+		return reads
+	case "deepseek":
+		return []Read{{Source: SourceBalance}}
+	case "mistral":
+		return []Read{{Source: SourceSubscription}, {Source: SourceQuota}}
+	}
+	return nil
+}
+
 // adapter is what every provider needs to read its sources.
 type adapter struct {
 	client      *api.Client
 	credentials []config.Credential
 	now         func() time.Time
+	skip        func(source, label string) bool
 }
 
 // source is one request and how to read its answer.
@@ -114,11 +135,24 @@ func (a adapter) read(ctx context.Context, src source, c config.Credential) Read
 
 // account reads a source that belongs to the account and not to one key: with
 // the first usable key, moving on to the next only if access is denied. If no
-// key works, the Read has the first problem, and one with a request rather than
-// one with getting a key.
+// key works, the Read has the problem of the last request, or the first one with
+// getting a key: it is "access denied" only if that was so with every key. If the
+// source is to be skipped, the Read is empty.
 func (a adapter) account(ctx context.Context, src source) Read {
-	var request, credential string
+	if a.skip(src.name, "") {
+		return Read{}
+	}
+	// A key whose own source is skipped is probably of no use here either.
+	var usable, doubtful []config.Credential
 	for _, c := range a.credentials {
+		if a.skip(SourceSpend, c.Label) {
+			doubtful = append(doubtful, c)
+		} else {
+			usable = append(usable, c)
+		}
+	}
+	var request, credential string
+	for _, c := range append(usable, doubtful...) {
 		read := a.read(ctx, src, c)
 		if read.Problem == "" {
 			return read
@@ -127,12 +161,21 @@ func (a adapter) account(ctx context.Context, src source) Read {
 			credential = cmp.Or(credential, read.Problem)
 			continue
 		}
-		request = cmp.Or(request, read.Problem)
+		request = read.Problem
 		if read.Problem != accessDenied {
 			break
 		}
 	}
-	return Read{Source: src.name, At: a.now(), Problem: cmp.Or(request, credential, noKey)}
+	problem := cmp.Or(request, credential, noKey)
+	if request == accessDenied {
+		problem = cmp.Or(credential, request)
+	}
+	return Read{Source: src.name, At: a.now(), Problem: problem}
+}
+
+// tried leaves out the empty Reads of the sources that were skipped.
+func tried(reads []Read) []Read {
+	return slices.DeleteFunc(reads, func(r Read) bool { return r.Source == "" })
 }
 
 // text makes a name from an answer safe to keep. It will be printed on a

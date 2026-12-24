@@ -28,7 +28,7 @@ type Options struct {
 	Usage     func(context.Context) ([]byte, error) // runs /usage of Claude Code
 
 	// Auto is for a run that nobody asked for just now: it never runs /usage,
-	// and leaves alone the providers that were tried recently or said no.
+	// and leaves alone what was tried recently or said no.
 	Auto bool
 	// NoTerminal is for when the terminal shows a screen: the key commands
 	// cannot ask for anything there, and are stopped as a whole.
@@ -37,7 +37,8 @@ type Options struct {
 	NotAsked func(string)
 }
 
-// How long an automatic run leaves a provider alone after trying it.
+// How long an automatic run leaves a provider alone after trying it, and what
+// said no after that.
 const (
 	autoEvery    = 5 * time.Minute
 	refusedPause = time.Hour
@@ -76,8 +77,13 @@ func Run(ctx context.Context, w io.Writer, cfg config.Config, st *store.Store, o
 			continue
 		}
 		// Before getting the keys: that can ask for a password.
+		skip := func(source, label string) bool { return false }
 		reason, err := st.Claim(ctx, p.ID, started(opts.Now()), func(view store.View) string {
-			if opts.Auto && leftAlone(view, opts.Now()) {
+			if !opts.Auto {
+				return ""
+			}
+			var alone bool
+			if skip, alone = leftAlone(view, p, opts.Now()); alone {
 				return "it was tried recently"
 			}
 			return ""
@@ -89,7 +95,7 @@ func Run(ctx context.Context, w io.Writer, cfg config.Config, st *store.Store, o
 			continue
 		}
 		credentials := p.Credentials(ctx, opts.Getenv, opts.NoTerminal)
-		adapters = append(adapters, provider.New(p.ID, client, credentials, opts.Now))
+		adapters = append(adapters, provider.New(p.ID, client, credentials, opts.Now, skip))
 		names = append(names, p.Name)
 	}
 	// Claude Code takes no key: its limits come from running it. It is last, so
@@ -183,13 +189,36 @@ func started(now time.Time) provider.Read {
 	return provider.Read{Source: provider.SourceRefresh, At: now, Problem: provider.ProblemUnfinished}
 }
 
-// leftAlone tells whether an automatic run does not try the provider now, from
-// what is stored. A time in the future is from before the clock went back.
-func leftAlone(view store.View, now time.Time) bool {
-	return slices.ContainsFunc(view.Reads, func(r store.ReadStatus) bool {
+// leftAlone tells, from what is stored, whether an automatic run does not try
+// the provider now. If it does, skip tells which sources it still leaves out:
+// those that were denied access. A key that is not valid, or that cannot read
+// one thing, does not stop the rest.
+func leftAlone(view store.View, p config.Provider, now time.Time) (skip func(source, label string) bool, alone bool) {
+	var denied []store.ReadStatus
+	for _, r := range view.Reads {
 		age := now.Sub(r.TriedAt)
-		return age >= 0 && (age < autoEvery || age < refusedPause && provider.Refused(r.Problem))
-	})
+		switch {
+		case age < 0:
+			// From before the clock went back.
+		case age < autoEvery:
+			return nil, true
+		case age >= refusedPause:
+		case provider.Denied(r.Problem):
+			denied = append(denied, r)
+		case provider.Refused(r.Problem):
+			// Too many requests: whatever they were for, there must be fewer.
+			return nil, true
+		}
+	}
+	skip = func(source, label string) bool {
+		return slices.ContainsFunc(denied, func(r store.ReadStatus) bool { return r.Source == source && r.Label == label })
+	}
+	labels := make([]string, len(p.Keys))
+	for i, k := range p.Keys {
+		labels[i] = k.Label
+	}
+	left := slices.ContainsFunc(provider.Planned(p.ID, labels), func(r provider.Read) bool { return !skip(r.Source, r.Label) })
+	return skip, !left
 }
 
 // outcome is what one provider gave, and whether it was saved.

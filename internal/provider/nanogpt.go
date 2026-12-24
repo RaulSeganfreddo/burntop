@@ -32,6 +32,9 @@ func (n nanoGPT) Collect(ctx context.Context) []Read {
 		func() { reads[1] = n.account(ctx, n.subscription()) },
 	}
 	for i, c := range n.credentials {
+		if n.skip(SourceSpend, c.Label) {
+			continue
+		}
 		tasks = append(tasks, func() {
 			perKey[i] = n.read(ctx, spend, c)
 			perKey[i].Label = c.Label
@@ -52,7 +55,7 @@ func (n nanoGPT) Collect(ctx context.Context) []Read {
 			seen[s.Key] = true
 		}
 	}
-	return reads
+	return tried(reads)
 }
 
 func (n nanoGPT) balance() source {

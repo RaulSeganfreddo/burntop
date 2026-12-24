@@ -13,7 +13,7 @@ When a source cannot be read, its last value stays, with its age. The [charts](d
 
 Some providers report what was spent, some also for each key and model. burntop shows what they say, for the keys it knows.
 
-Others report only the balance. There the spend is an estimate: a drop between two reads counts as spend. A top-up between two reads hides the spend in between, and the spend before the first read is unknown.
+Others report only the balance. There the spend is an estimate: a drop between two reads counts as spend. Credit that the provider gave you is left out if it can be told apart, as using it costs nothing and it can expire. A top-up between two reads hides the spend in between, and the spend before the first read is unknown.
 
 The fees of subscriptions are never added to the spend.
 

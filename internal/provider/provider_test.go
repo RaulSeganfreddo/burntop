@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,6 +46,8 @@ var (
 	onlyKey = []config.Credential{{Key: chatKey}}
 )
 
+func skipNothing(string, string) bool { return false }
+
 type replies = map[string]apitest.Reply
 
 func ok(body string) apitest.Reply { return apitest.Reply{Status: 200, Body: body} }
@@ -70,7 +73,7 @@ func nanoReplies() replies {
 func collect(t *testing.T, id string, answers replies, credentials ...config.Credential) ([]Read, *apitest.Internet) {
 	t.Helper()
 	internet := apitest.New(t, answers)
-	p := New(id, api.New(internet), credentials, now)
+	p := New(id, api.New(internet), credentials, now, skipNothing)
 	if p.ID() != id {
 		t.Fatalf("ID = %q, want %q", p.ID(), id)
 	}
@@ -147,7 +150,7 @@ func same(t *testing.T, got, want Read) {
 }
 
 func TestNewWithAnUnknownID(t *testing.T) {
-	if p := New("madeup", api.New(nil), onlyKey, now); p != nil {
+	if p := New("madeup", api.New(nil), onlyKey, now, skipNothing); p != nil {
 		t.Errorf("got %v", p)
 	}
 }
@@ -343,7 +346,7 @@ func TestAnAnswerAfterMidnight(t *testing.T) {
 	// The clock moves on by a day every time somebody looks at it.
 	var days atomic.Int64
 	clock := func() time.Time { return now().AddDate(0, 0, int(days.Add(1))-1) }
-	reads := New("nanogpt", api.New(apitest.New(t, nanoReplies())), onlyKey, clock).Collect(t.Context())
+	reads := New("nanogpt", api.New(apitest.New(t, nanoReplies())), onlyKey, clock, skipNothing).Collect(t.Context())
 	if r := find(t, reads, SourceSpend, ""); r.Problem != "" || !r.At.Equal(now()) {
 		t.Errorf("the spend up to %s seems to be read on %v (problem %q)", today, r.At, r.Problem)
 	}
@@ -422,11 +425,78 @@ func TestNanoGPTOtherProblemsDoNotTryTheNextKey(t *testing.T) {
 		t.Errorf("%d balance requests", n)
 	}
 
-	// When every key fails, the first problem is the one reported.
+	// A key that is denied does not hide what happened with the next one.
 	answers[balanceURL+" "+chatKey] = status(403)
 	answers[balanceURL+" "+codingKey] = status(429)
 	reads, _ = collect(t, "nanogpt", answers, chat, coding)
-	same(t, reads[0], Read{Source: SourceBalance, Problem: "access denied"})
+	same(t, reads[0], Read{Source: SourceBalance, Problem: "too many requests"})
+}
+
+func TestPlanned(t *testing.T) {
+	for id, answers := range map[string]replies{
+		"nanogpt":  nanoReplies(),
+		"deepseek": {deepSeekURL: status(500)},
+		"mistral":  {subscriptionURL: status(500), budgetURL: status(500)},
+	} {
+		reads, _ := collect(t, id, answers, chat, coding)
+		got := make([]Read, len(reads))
+		for i, r := range reads {
+			got[i] = Read{Source: r.Source, Label: r.Label}
+		}
+		if want := Planned(id, []string{"chat", "coding"}); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: read %v, planned %v", id, got, want)
+		}
+	}
+}
+
+func TestSkippedSources(t *testing.T) {
+	plan := replies{subscriptionURL: ok(`{"plan_name":"EDU"}`), budgetURL: ok(`{"vibe_budget":{"included":false}}`)}
+	denied := nanoReplies()
+	denied[balanceURL+" "+codingKey] = status(401)
+	for _, c := range []struct {
+		name, id string
+		answers  replies
+		skip     []string // source and label
+		want     string   // sources and labels that are read
+		chat     int      // requests with the first key
+	}{
+		{"nothing", "nanogpt", nanoReplies(), nil, "balance/ subscription/ spend/chat spend/coding", 3},
+		{"a key", "nanogpt", nanoReplies(), []string{"spend/chat"}, "balance/ subscription/ spend/coding", 0},
+		{"a key that is still good for the account", "nanogpt", denied, []string{"spend/chat"}, "balance/ subscription/ spend/coding", 1},
+		{"the balance", "nanogpt", nanoReplies(), []string{"balance/"}, "subscription/ spend/chat spend/coding", 2},
+		{"the plan", "mistral", plan, []string{"subscription/"}, "quota/", 1},
+		{"the only source", "deepseek", nil, []string{"balance/"}, "", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			credentials := []config.Credential{chat, coding}
+			if c.id != "nanogpt" {
+				credentials = onlyKey
+			}
+			internet := apitest.New(t, c.answers)
+			skip := func(source, label string) bool { return slices.Contains(c.skip, source+"/"+label) }
+			var got []string
+			for _, r := range New(c.id, api.New(internet), credentials, now, skip).Collect(t.Context()) {
+				if r.Problem != "" {
+					t.Errorf("%s: %s", r.Source, r.Problem)
+				}
+				got = append(got, r.Source+"/"+r.Label)
+			}
+			if got := strings.Join(got, " "); got != c.want {
+				t.Errorf("read %q, want %q", got, c.want)
+			}
+			requests := 0
+			for _, all := range internet.Headers {
+				for _, h := range all {
+					if strings.HasSuffix(h.Get("Authorization")+h.Get("X-Api-Key"), chatKey) {
+						requests++
+					}
+				}
+			}
+			if requests != c.chat {
+				t.Errorf("%d requests with the first key, want %d", requests, c.chat)
+			}
+		})
+	}
 }
 
 func TestNanoGPTCredentialError(t *testing.T) {
@@ -446,6 +516,14 @@ func TestNanoGPTCredentialError(t *testing.T) {
 	reads, _ = collect(t, "nanogpt", failing, broken, coding)
 	if r := find(t, reads, SourceBalance, ""); r.Problem != "HTTP 503" {
 		t.Errorf("balance: got the problem %q, want the one of the request", r.Problem)
+	}
+
+	// A key that is denied says nothing about the one that is missing.
+	denied := nanoReplies()
+	denied[balanceURL] = status(401)
+	reads, _ = collect(t, "nanogpt", denied, coding, broken)
+	if r := find(t, reads, SourceBalance, ""); r.Problem != "MADEUP is not set" {
+		t.Errorf("balance: got the problem %q, want the one of the missing key", r.Problem)
 	}
 
 	reads, internet = collect(t, "nanogpt", replies{}, broken)
@@ -489,7 +567,7 @@ func TestRequestsRunInParallel(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		client := api.New(gate{apitest.New(t, answers), waiting})
-		for _, r := range New(id, client, credentials, now).Collect(ctx) {
+		for _, r := range New(id, client, credentials, now, skipNothing).Collect(ctx) {
 			if r.Problem != "" {
 				t.Errorf("%s %s: %q", id, r.Source, r.Problem)
 			}

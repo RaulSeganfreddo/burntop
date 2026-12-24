@@ -401,6 +401,32 @@ func TestEstimatedSpend(t *testing.T) {
 	equal(t, estimated(t, s, hour(-2), hour(0)), []Estimate(nil))
 }
 
+// Credit that was granted costs nothing, whether it is used or it expires.
+func TestEstimatedSpendWithoutGrants(t *testing.T) {
+	s := newStore(t)
+	for i, b := range []struct{ total, granted money.Micros }{
+		{150, 100},
+		{120, 70},  // some of the grant was used
+		{50, 0},    // it expired
+		{42, 0},    // now it is the money of the user
+		{240, 200}, // a new grant does not hide what was spent
+		{37, 0},    // it expires, and something is spent
+		{-3, 0},    // more than there was
+	} {
+		read := balance(t0.Add(time.Duration(i)*time.Hour), b.total)
+		read.Balances[0].Granted, read.Balances[0].ToppedUp = &b.granted, ptr(max(b.total-b.granted, 0))
+		save(t, s, read)
+	}
+	equal(t, estimated(t, s, t0, t0.Add(10*time.Hour)), []Estimate{{Currency: "USD", Spent: 53, Since: t0}})
+
+	// From the second sample, as the first day that was read is always partial.
+	days, err := s.EstimatedDailySpend(t.Context(), "test", t0.Add(time.Hour), t0.Add(10*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, days, []DayEstimate{{Day: "2030-01-10", Estimate: Estimate{Currency: "USD", Spent: 53}}})
+}
+
 func TestCurrencyDisappears(t *testing.T) {
 	s := newStore(t)
 	read := balance(t0, 5)

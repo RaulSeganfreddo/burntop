@@ -37,7 +37,7 @@
 
 ## When it reads the providers
 
-It reads them when it opens and every 5 minutes. It leaves alone a provider that was just tried, and waits an hour before trying again one that refused.
+It reads them when it opens and every 5 minutes. It leaves alone a provider that was just tried. If one says that it gets too many requests, burntop waits an hour before asking it anything. If it denies access to one thing, such as the spend of one key, only that waits an hour.
 
 `r` reads everything now, as `burntop collect` does. Only these two also ask the providers that are not read on a timer, such as Claude Code: their pages say how.
 

@@ -12,13 +12,13 @@ type deepSeek struct{ adapter }
 func (deepSeek) ID() string { return "deepseek" }
 
 func (d deepSeek) Collect(ctx context.Context) []Read {
-	return []Read{d.account(ctx, source{
+	return tried([]Read{d.account(ctx, source{
 		name:   SourceBalance,
 		method: http.MethodGet,
 		url:    "https://api.deepseek.com/user/balance",
 		header: bearer,
 		parse:  parseDeepSeekBalance,
-	})}
+	})})
 }
 
 // parseDeepSeekBalance accepts balances below zero.

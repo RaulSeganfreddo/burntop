@@ -88,6 +88,161 @@ func TestAnAutomaticRunLeavesAloneWhatWasTried(t *testing.T) {
 	}
 }
 
+// A key that is not valid, or that cannot read one thing, waits alone: the rest
+// is still read.
+func TestAnAutomaticRunLeavesOutOnlyWhatWasDenied(t *testing.T) {
+	const badKey = usageURL + " Bearer test-coding-key"
+	only := func(id string) config.Config {
+		return config.Config{Providers: slices.DeleteFunc(slices.Clone(settings.Providers), func(p config.Provider) bool { return p.ID != id })}
+	}
+	read := func(source, label string) string { return source + "/" + label }
+	for _, c := range []struct {
+		name, id string
+		refused  map[string]int
+		waits    []string // the reads that wait for an hour
+		others   []string // the reads that do not
+	}{
+		{"a key", "nanogpt",
+			map[string]int{badKey: 401, balanceURL + " test-coding-key": 401, nanoSubURL + " Bearer test-coding-key": 401},
+			[]string{read("spend", "coding")},
+			[]string{read("balance", ""), read("subscription", ""), read("spend", "chat")}},
+		{"the balance", "nanogpt", map[string]int{balanceURL: 403},
+			[]string{read("balance", "")},
+			[]string{read("subscription", ""), read("spend", "chat"), read("spend", "coding")}},
+		{"the plan", "mistral", map[string]int{subscriptionURL: 403},
+			[]string{read("subscription", "")}, []string{read("quota", "")}},
+		{"everything", "mistral", map[string]int{subscriptionURL: 403, budgetURL: 401},
+			[]string{read("subscription", ""), read("quota", "")}, nil},
+		// Too many requests are about all of them.
+		{"too many", "nanogpt", map[string]int{badKey: 429},
+			[]string{read("balance", ""), read("subscription", ""), read("spend", "chat"), read("spend", "coding")}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st, cfg := open(t), only(c.id)
+			answers := replies()
+			for request, code := range c.refused {
+				answers[request] = apitest.Reply{Status: code}
+			}
+			tried := map[string]time.Time{}
+			for _, after := range []time.Duration{0, autoEvery, 2 * autoEvery, refusedPause, refusedPause + autoEvery} {
+				now := start.Add(after)
+				_, err := Run(t.Context(), io.Discard, cfg, st, Options{
+					Auto:      true,
+					Transport: apitest.New(t, answers),
+					Getenv: func(name string) string {
+						if len(c.others) == 0 && after%refusedPause != 0 {
+							t.Errorf("after %v: asked for %s", after, name)
+						}
+						return keys[name]
+					},
+					Now: func() time.Time { return now },
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				view, err := st.Latest(t.Context(), c.id, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, r := range view.Reads {
+					tried[read(r.Source, r.Label)] = r.TriedAt
+				}
+				for _, name := range c.others {
+					if !tried[name].Equal(now) {
+						t.Errorf("after %v: %s was last tried at %v", after, name, tried[name])
+					}
+				}
+				for _, name := range c.waits {
+					if want := start.Add(after.Truncate(refusedPause)); !tried[name].Equal(want) {
+						t.Errorf("after %v: %s was last tried at %v, want %v", after, name, tried[name], want)
+					}
+				}
+			}
+			// A run that was asked for tries everything.
+			now := start.Add(refusedPause + autoEvery + time.Minute)
+			run(t, cfg, st, apitest.New(t, answers), now)
+			view, err := st.Latest(t.Context(), c.id, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range view.Reads {
+				if !r.TriedAt.Equal(now) {
+					t.Errorf("asked for: %s was last tried at %v", read(r.Source, r.Label), r.TriedAt)
+				}
+			}
+		})
+	}
+}
+
+// What was never read does not wait for what was denied: a key that is new in
+// the configuration, or what a run that was stopped did not get to.
+func TestAnAutomaticRunTriesWhatWasNeverRead(t *testing.T) {
+	st := open(t)
+	cfg := config.Config{Providers: slices.Clone(settings.Providers[:1])}
+	cfg.Providers[0].Keys = settings.Providers[0].Keys[:1]
+	denied := map[string]apitest.Reply{balanceURL: {Status: 401}, nanoSubURL: {Status: 401}, usageURL: {Status: 401}}
+	run(t, cfg, st, apitest.New(t, denied), start)
+
+	cfg.Providers[0].Keys = settings.Providers[0].Keys
+	_, err := Run(t.Context(), io.Discard, cfg, st, Options{
+		Auto:      true,
+		Transport: apitest.New(t, map[string]apitest.Reply{usageURL + " Bearer test-chat-key": usage("2", "")}),
+		Getenv:    func(name string) string { return keys[name] },
+		Now:       func() time.Time { return start.Add(autoEvery) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := st.Latest(t.Context(), "nanogpt", start.Add(autoEvery))
+	if err != nil || len(view.Keys) != 1 || view.Keys[0].Label != "chat" {
+		t.Errorf("keys: %+v, %v", view.Keys, err)
+	}
+
+	// Mistral, whose first run was stopped after the plan was denied.
+	refusal := provider.Read{Source: provider.SourceSubscription, At: start, Problem: "access denied"}
+	if err := st.Save(t.Context(), "mistral", refusal); err != nil {
+		t.Fatal(err)
+	}
+	cfg = config.Config{Providers: settings.Providers[2:]}
+	_, err = Run(t.Context(), io.Discard, cfg, st, Options{
+		Auto:      true,
+		Transport: apitest.New(t, map[string]apitest.Reply{budgetURL: replies()[budgetURL]}),
+		Getenv:    func(name string) string { return keys[name] },
+		Now:       func() time.Time { return start.Add(autoEvery) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view, err := st.Latest(t.Context(), "mistral", start.Add(autoEvery)); err != nil || len(view.Quotas) != 2 {
+		t.Errorf("quotas: %+v, %v", view.Quotas, err)
+	}
+}
+
+// What was read with a key that is no longer in the configuration does not count
+// as something else to read.
+func TestAnAutomaticRunWhenAllTheKeysLeftAreDenied(t *testing.T) {
+	st := open(t)
+	cfg := config.Config{Providers: []config.Provider{settings.Providers[0]}}
+	run(t, cfg, st, apitest.New(t, replies()), start.Add(-time.Hour))
+	cfg.Providers = slices.Clone(cfg.Providers)
+	cfg.Providers[0].Keys = cfg.Providers[0].Keys[1:]
+	denied := map[string]apitest.Reply{balanceURL: {Status: 401}, nanoSubURL: {Status: 401}, usageURL: {Status: 401}}
+	run(t, cfg, st, apitest.New(t, denied), start)
+
+	_, err := Run(t.Context(), io.Discard, cfg, st, Options{
+		Auto:      true,
+		Transport: apitest.New(t, nil),
+		Getenv: func(name string) string {
+			t.Errorf("asked for %s", name)
+			return ""
+		},
+		Now: func() time.Time { return start.Add(autoEvery) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The key of a provider that is left alone is not asked for: that can ask for a
 // password.
 func TestAnAutomaticRunDoesNotAskForTheKeysItDoesNotUse(t *testing.T) {

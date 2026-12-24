@@ -14,8 +14,8 @@ import (
 // Provider reads every source of one service.
 type Provider interface {
 	ID() string
-	// Collect tries every source once. A source that fails does not hide the
-	// others: each has its own Read.
+	// Collect tries every source once, apart from those to skip. A source that
+	// fails does not hide the others: each has its own Read.
 	Collect(ctx context.Context) []Read
 }
 
@@ -57,8 +57,12 @@ func Final(problem string) bool {
 // Refused tells whether a problem means that asking again soon is no use, or
 // unwelcome.
 func Refused(problem string) bool {
-	return problem == accessDenied || problem == tooManyRequests
+	return Denied(problem) || problem == tooManyRequests
 }
+
+// Denied tells whether a problem is about one source with one key, and says
+// nothing about the others.
+func Denied(problem string) bool { return problem == accessDenied }
 
 // Describe names a source for the user, with the label of its key if any.
 func Describe(source, label string) string {

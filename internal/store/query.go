@@ -297,8 +297,8 @@ func (s *Store) QuotaHistory(ctx context.Context, providerID, window string, fro
 }
 
 // EstimatedSpend deduces the spend from the balance samples, for the times in
-// [from, to). A drop counts when it is seen; a rise is a top-up or a grant and
-// does not reduce the spend.
+// [from, to). A drop counts when it is seen; a rise is a top-up and does not
+// reduce the spend.
 func (s *Store) EstimatedSpend(ctx context.Context, providerID string, from, to time.Time) ([]Estimate, error) {
 	samples, err := s.balanceSamples(ctx, providerID, from, to)
 	if err != nil {
@@ -315,8 +315,8 @@ func (s *Store) EstimatedSpend(ctx context.Context, providerID string, from, to 
 				e.Since = fromMillis(p.at)
 			}
 			estimates = append(estimates, e)
-		} else if inRange && p.total < previous.total {
-			estimates[len(estimates)-1].Spent += previous.total - p.total
+		} else if inRange && p.paid < previous.paid {
+			estimates[len(estimates)-1].Spent += previous.paid - p.paid
 		}
 		previous = p
 	}
@@ -341,11 +341,11 @@ func (s *Store) EstimatedDailySpend(ctx context.Context, providerID string, from
 			n := len(days)
 			sameCurrency := n > 0 && days[n-1].Currency == p.currency
 			if !sameCurrency || days[n-1].Day != day {
-				if sameCurrency && p.total != previous.total {
+				if sameCurrency && p.paid != previous.paid {
 					// It can have been spent on that day, after its last sample.
 					days[n-1].Partial = true
 				}
-				if !first && p.total == previous.total {
+				if !first && p.paid == previous.paid {
 					gap := fromMillis(previous.at).Truncate(24*time.Hour).AddDate(0, 0, 1)
 					if gap.Before(from) {
 						gap = from
@@ -363,9 +363,9 @@ func (s *Store) EstimatedDailySpend(ctx context.Context, providerID string, from
 			today := &days[len(days)-1]
 			switch {
 			case first:
-			case p.total < previous.total:
-				today.Spent += previous.total - p.total
-			case p.total > previous.total:
+			case p.paid < previous.paid:
+				today.Spent += previous.paid - p.paid
+			case p.paid > previous.paid:
 				// A top-up hides what was spent since the last sample.
 				today.Partial = true
 			}
@@ -377,8 +377,10 @@ func (s *Store) EstimatedDailySpend(ctx context.Context, providerID string, from
 
 type balanceSample struct {
 	currency string
-	total    money.Micros
-	at       int64
+	// The balance without what was granted, if the provider tells it apart:
+	// using a grant costs nothing, and it can expire.
+	paid money.Micros
+	at   int64
 }
 
 // balanceSamples returns the samples in [from, to), by currency and time, and
@@ -386,14 +388,14 @@ type balanceSample struct {
 // measured from it. Older ones are left out, as years of them can pile up.
 func (s *Store) balanceSamples(ctx context.Context, providerID string, from, to time.Time) ([]balanceSample, error) {
 	return list(ctx, s.db, func(rows *sql.Rows, p *balanceSample) error {
-		return rows.Scan(&p.currency, &p.total, &p.at)
+		return rows.Scan(&p.currency, &p.paid, &p.at)
 	}, `
 		WITH before AS (
 			SELECT currency, max(observed_at) AS at FROM balance_samples
 			WHERE provider = ?1 AND observed_at < ?2
 			GROUP BY currency
 		)
-		SELECT currency, total, observed_at FROM balance_samples LEFT JOIN before USING (currency)
+		SELECT currency, total - coalesce(granted, 0), observed_at FROM balance_samples LEFT JOIN before USING (currency)
 		WHERE provider = ?1 AND observed_at < ?3 AND (at IS NULL OR observed_at >= at)
 		ORDER BY currency, observed_at`, providerID, from.UnixMilli(), to.UnixMilli())
 }

@@ -27,7 +27,7 @@ func (m mistral) Collect(ctx context.Context) []Read {
 		tasks[i] = func() { reads[i] = m.account(ctx, src) }
 	}
 	atOnce(tasks...)
-	return reads
+	return tried(reads)
 }
 
 func (m mistral) parsePlan(body []byte, r *Read) bool {
