@@ -14,20 +14,27 @@ import (
 	"github.com/RaulSeganfreddo/burntop/internal/store"
 )
 
-const unknown = "unknown"
+// The words and sentences that every view of the state shares.
+const (
+	Unknown = "unknown"
+
+	Empty        = "Nothing to show: no provider is turned on, or no data was collected yet."
+	EstimateNote = "Days start at midnight UTC. ~ is an estimate from the changes of the balance."
+	PartialNote  = "+ means that some of the spend is missing: it was not read today."
+)
 
 // Write prints the state for a person to read, with times in the zone of now.
 func Write(w io.Writer, providers []Provider, now time.Time) error {
 	var out bytes.Buffer
 	if len(providers) == 0 {
-		fmt.Fprintln(&out, "Nothing to show: no provider is turned on, or no data was collected yet.")
+		fmt.Fprintln(&out, Empty)
 	}
 	spend, partial := false, false
 	for i, p := range providers {
 		if i > 0 {
 			fmt.Fprintln(&out)
 		}
-		fmt.Fprintln(&out, strings.TrimSpace(p.Name+"  "+kind(p)))
+		fmt.Fprintln(&out, strings.TrimSpace(p.Name+"  "+Kind(p)))
 		if len(p.Reads) == 0 {
 			fmt.Fprintf(&out, "  no data yet: %s\n", p.Hint)
 			continue
@@ -35,10 +42,10 @@ func Write(w io.Writer, providers []Provider, now time.Time) error {
 
 		table := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
 		for _, q := range p.Quotas {
-			fmt.Fprintf(table, "  %s\t%s\t%s\t%s\n", q.Window, percent(q.UsedPercent), reset(q.ResetsAt, now), age(q.ObservedAt, now))
+			fmt.Fprintf(table, "  %s\t%s\t%s\t%s\n", q.Window, Percent(q.UsedPercent), Reset(q.ResetsAt, now), Age(q.ObservedAt, now))
 		}
 		for _, b := range p.Balances {
-			fmt.Fprintf(table, "  balance\t%s\t%s\n", amount(b.Total, b.Currency), age(b.ObservedAt, now))
+			fmt.Fprintf(table, "  balance\t%s\t%s\n", Money(b.Total, b.Currency), Age(b.ObservedAt, now))
 		}
 		table.Flush()
 
@@ -47,37 +54,30 @@ func Write(w io.Writer, providers []Provider, now time.Time) error {
 			table := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
 			fmt.Fprint(table, "  spend")
 			for _, days := range Periods {
-				if days == 1 {
-					fmt.Fprint(table, "\ttoday")
-				} else {
-					fmt.Fprintf(table, "\t%d days", days)
-				}
+				fmt.Fprint(table, "\t"+PeriodName(days))
 			}
 			fmt.Fprint(table, "\t\n")
-			// One key without a label is the total.
-			if len(s.Keys) > 1 || (len(s.Keys) == 1 && s.Keys[0].Label != "") {
-				for _, k := range s.Keys {
-					fmt.Fprintf(table, "    %s%s\t%s\n", cmp.Or(k.Label, "(no label)"), amounts(k.Amounts, s, &partial), age(k.ReadAt, now))
-				}
+			for _, k := range s.ShownKeys() {
+				fmt.Fprintf(table, "    %s%s\t%s\n", k.Name(), amounts(k.Amounts, s, &partial), Age(k.ReadAt, now))
 			}
-			fmt.Fprintf(table, "    total%s\t%s\n", amounts(s.Total, s, &partial), age(s.ReadAt, now))
+			fmt.Fprintf(table, "    total%s\t%s\n", amounts(s.Total, s, &partial), Age(s.ReadAt, now))
 			table.Flush()
-			if since := s.Total[len(Periods)-1].Since; !since.IsZero() {
-				fmt.Fprintf(&out, "    counted since %s\n", since.In(now.Location()).Format("2 Jan 15:04"))
+			if since := s.CountedSince(now.Location()); since != "" {
+				fmt.Fprintf(&out, "    %s\n", since)
 			}
 		}
 		for _, r := range p.Reads {
 			if r.Problem != "" {
-				fmt.Fprintf(&out, "  ! %s: %s\n", provider.Describe(r.Source, r.Label), lastRead(r, now))
+				fmt.Fprintf(&out, "  %s\n", Problem(r, now))
 			}
 		}
 	}
 
 	if spend {
-		fmt.Fprintln(&out, "\nDays start at midnight UTC. ~ is an estimate from the changes of the balance.")
+		fmt.Fprintln(&out, "\n"+EstimateNote)
 	}
 	if partial {
-		fmt.Fprintln(&out, "+ means that some of the spend is missing: it was not read today.")
+		fmt.Fprintln(&out, PartialNote)
 	}
 	// The table pads its last column too.
 	for line := range strings.Lines(out.String()) {
@@ -88,8 +88,8 @@ func Write(w io.Writer, providers []Provider, now time.Time) error {
 	return nil
 }
 
-// kind tells how the provider is paid for.
-func kind(p Provider) string {
+// Kind tells how the provider is paid for.
+func Kind(p Provider) string {
 	payg := len(p.Balances) > 0 || len(p.Spend) > 0
 	switch {
 	case p.Subscription == nil && !payg:
@@ -110,28 +110,63 @@ func kind(p Provider) string {
 	return string(p.Subscription.State)
 }
 
+// PeriodName names the period of that many days.
+func PeriodName(days int) string {
+	if days == 1 {
+		return "today"
+	}
+	return fmt.Sprintf("%d days", days)
+}
+
+// ShownKeys returns the keys that are worth a line of their own: one key
+// without a label is the total.
+func (s Spend) ShownKeys() []KeySpend {
+	if len(s.Keys) == 1 && s.Keys[0].Label == "" {
+		return nil
+	}
+	return s.Keys
+}
+
+// Name is the label of the keys, or what stands for none.
+func (k KeySpend) Name() string { return cmp.Or(k.Label, "(no label)") }
+
+// Text is an amount of this spend with its marks, or Unknown.
+func (s Spend) Text(a Amount) string {
+	if !a.Known {
+		return Unknown
+	}
+	text := Money(a.Value, s.Currency)
+	if s.Estimated {
+		text = "~" + text
+	}
+	if a.Partial {
+		text += "+"
+	}
+	return text
+}
+
+// CountedSince says from when the spend is known, or nothing if that is from
+// before the longest period.
+func (s Spend) CountedSince(zone *time.Location) string {
+	since := s.Total[len(Periods)-1].Since
+	if since.IsZero() {
+		return ""
+	}
+	return "counted since " + since.In(zone).Format("2 Jan 15:04")
+}
+
 func amounts(all Amounts, s Spend, partial *bool) string {
 	var out strings.Builder
 	for _, a := range all {
-		text := unknown
-		if a.Known {
-			text = amount(a.Value, s.Currency)
-			if s.Estimated {
-				text = "~" + text
-			}
-			if a.Partial {
-				text += "+"
-				*partial = true
-			}
-		}
-		out.WriteString("\t" + text)
+		*partial = *partial || a.Known && a.Partial
+		out.WriteString("\t" + s.Text(a))
 	}
 	return out.String()
 }
 
-// amount shows cents, or more digits for the small amounts that a few requests
+// Money shows cents, or more digits for the small amounts that a few requests
 // cost.
-func amount(m money.Micros, currency string) string {
+func Money(m money.Micros, currency string) string {
 	sign := ""
 	if m < 0 {
 		sign, m = "-", -m
@@ -158,35 +193,38 @@ func symbol(currency, number string) string {
 	return number + " " + currency
 }
 
-func percent(used *float64) string {
+// Percent is how much of a window is used, or Unknown.
+func Percent(used *float64) string {
 	if used == nil {
-		return unknown
+		return Unknown
 	}
 	return fmt.Sprintf("%.0f%%", *used)
 }
 
-func reset(at, now time.Time) string {
+// Reset says when a window starts again.
+func Reset(at, now time.Time) string {
 	switch {
 	case at.IsZero():
 		return "no reset time"
 	case !at.After(now):
-		return "reset " + age(at, now)
+		return "reset " + Age(at, now)
 	}
-	return "resets in " + span(at.Sub(now))
+	return "resets in " + Span(at.Sub(now))
 }
 
-func age(at, now time.Time) string {
+// Age says how long ago a value was read.
+func Age(at, now time.Time) string {
 	if at.IsZero() {
 		return "never read"
 	}
 	if d := now.Sub(at); d >= time.Minute {
-		return span(d) + " ago"
+		return Span(d) + " ago"
 	}
 	return "just now"
 }
 
-// span shows the two largest units of a duration.
-func span(d time.Duration) string {
+// Span shows the two largest units of a duration.
+func Span(d time.Duration) string {
 	minutes := int(d / time.Minute)
 	switch hours := minutes / 60; {
 	case minutes < 1:
@@ -207,9 +245,15 @@ func units(large int, largeUnit string, small int, smallUnit string) string {
 	return fmt.Sprintf("%d%s %d%s", large, largeUnit, small, smallUnit)
 }
 
-func lastRead(r store.ReadStatus, now time.Time) string {
+// Failure names a source that could not be read, and why.
+func Failure(r store.ReadStatus) string {
+	return "! " + provider.Describe(r.Source, r.Label) + ": " + r.Problem
+}
+
+// Problem is Failure with the age of what was read before it.
+func Problem(r store.ReadStatus, now time.Time) string {
 	if r.OKAt.IsZero() {
-		return r.Problem + " (never read)"
+		return Failure(r) + " (never read)"
 	}
-	return fmt.Sprintf("%s (last read %s)", r.Problem, age(r.OKAt, now))
+	return fmt.Sprintf("%s (last read %s)", Failure(r), Age(r.OKAt, now))
 }

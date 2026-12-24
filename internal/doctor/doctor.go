@@ -58,7 +58,7 @@ func Run(ctx context.Context, w io.Writer, cfg config.Config, opts Options) bool
 	list := providers(opts.Now())
 	runs := make([][]keyRun, len(list))
 	for i, p := range list {
-		for _, c := range settingsOf(cfg, p.id).Credentials(ctx, opts.Getenv) {
+		for _, c := range settingsOf(cfg, p.id).Credentials(ctx, opts.Getenv, false) {
 			runs[i] = append(runs[i], keyRun{Credential: c})
 		}
 	}

@@ -468,7 +468,7 @@ func TestWait(t *testing.T) {
 		{name: "the clock went back", reads: []store.ReadStatus{read(provider.SourceUsage, -time.Minute, "")}, want: tried},
 		{name: "claude was not there", reads: []store.ReadStatus{read(provider.SourceUsage, time.Minute, errNotFound.Error())}},
 		{name: "claude could not start", reads: []store.ReadStatus{read(provider.SourceUsage, time.Minute, errCannotRun.Error())}},
-		{name: "cost unknown", reads: []store.ReadStatus{read(provider.SourceUsage, 6*day, costUnknown)}, want: maybe + "6 Jan 15:00"},
+		{name: "cost unknown", reads: []store.ReadStatus{read(provider.SourceUsage, 6*day, provider.ProblemCostUnknown)}, want: maybe + "6 Jan 15:00"},
 		{name: "cost", reads: []store.ReadStatus{read(provider.SourceUsage, 6*day, provider.ProblemCost), read("5h limit", time.Minute, "")},
 			want: cost + "6 Jan 15:00"},
 		{name: "cost long ago", reads: []store.ReadStatus{read(provider.SourceUsage, 7*day+time.Second, provider.ProblemCost)}},

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"sync"
 	"time"
 )
 
@@ -28,11 +27,12 @@ func (n nanoGPT) Collect(ctx context.Context) []Read {
 
 	reads := make([]Read, 2+len(n.credentials))
 	perKey := reads[2:]
-	var wg sync.WaitGroup
-	wg.Go(func() { reads[0] = n.account(ctx, n.balance()) })
-	wg.Go(func() { reads[1] = n.account(ctx, n.subscription()) })
+	tasks := []func(){
+		func() { reads[0] = n.account(ctx, n.balance()) },
+		func() { reads[1] = n.account(ctx, n.subscription()) },
+	}
 	for i, c := range n.credentials {
-		wg.Go(func() {
+		tasks = append(tasks, func() {
 			perKey[i] = n.read(ctx, spend, c)
 			perKey[i].Label = c.Label
 			// Not when the answer came: past midnight it would seem to cover
@@ -40,7 +40,7 @@ func (n nanoGPT) Collect(ctx context.Context) []Read {
 			perKey[i].At = today
 		})
 	}
-	wg.Wait()
+	atOnce(tasks...)
 
 	// The same key under two labels must count once.
 	seen := map[string]bool{}

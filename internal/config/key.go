@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -33,11 +36,13 @@ type Credential struct {
 }
 
 // Credentials gets the keys of the provider one at a time, so that a locked
-// keyring asks for its password once. The keys are only kept in memory.
-func (p Provider) Credentials(ctx context.Context, getenv func(string) string) []Credential {
+// keyring asks for its password once. The keys are only kept in memory. With
+// noTerminal the key commands cannot use the terminal, and when ctx is done all
+// that they started is stopped.
+func (p Provider) Credentials(ctx context.Context, getenv func(string) string, noTerminal bool) []Credential {
 	var credentials []Credential
 	for _, k := range p.Keys {
-		key, err := k.Get(ctx, getenv)
+		key, err := k.Get(ctx, getenv, noTerminal)
 		credentials = append(credentials, Credential{Label: k.Label, Key: key, Err: err})
 	}
 	return credentials
@@ -48,9 +53,9 @@ var ErrNotSet = errors.New("not set")
 
 // Get returns the key. Its errors are safe to show: they never contain the
 // key, the command, its arguments or its output.
-func (k Key) Get(ctx context.Context, getenv func(string) string) (string, error) {
+func (k Key) Get(ctx context.Context, getenv func(string) string, noTerminal bool) (string, error) {
 	if len(k.Command) > 0 {
-		return runKeyCommand(ctx, k.Command)
+		return runKeyCommand(ctx, k.Command, noTerminal)
 	}
 	key := strings.TrimSpace(getenv(k.Env))
 	switch {
@@ -89,9 +94,10 @@ func (c *capture) Write(p []byte) (int, error) {
 }
 
 // runKeyCommand runs the command without a shell. Stdin and stderr are left
-// unset, which connects them to the null device. The command stays in our
-// process group, so that it can still ask for a password on the terminal.
-func runKeyCommand(ctx context.Context, command []string) (string, error) {
+// unset, which connects them to the null device. Unless it must not, the command
+// stays in our process group, so that it can still ask for a password on the
+// terminal.
+func runKeyCommand(ctx context.Context, command []string, noTerminal bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 
@@ -99,6 +105,13 @@ func runKeyCommand(ctx context.Context, command []string) (string, error) {
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Stdout = &out
 	cmd.WaitDelay = commandWaitDelay
+	if noTerminal {
+		// A new session has no terminal, and is a process group that can be
+		// stopped as a whole. GnuPG would find the terminal by its name.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GPG_TTY=") })
+	}
 	err := cmd.Run()
 
 	var exit *exec.ExitError

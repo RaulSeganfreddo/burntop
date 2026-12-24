@@ -10,15 +10,20 @@ import (
 	"slices"
 	"time"
 
+	"github.com/charmbracelet/x/term"
+
 	"github.com/RaulSeganfreddo/burntop/internal/claude"
 	"github.com/RaulSeganfreddo/burntop/internal/collect"
 	"github.com/RaulSeganfreddo/burntop/internal/config"
+	"github.com/RaulSeganfreddo/burntop/internal/dashboard"
 	"github.com/RaulSeganfreddo/burntop/internal/doctor"
 	"github.com/RaulSeganfreddo/burntop/internal/status"
 	"github.com/RaulSeganfreddo/burntop/internal/store"
 )
 
-const usage = `Usage: burntop <command>
+const usage = `Usage: burntop [command]
+
+Without a command it opens the dashboard.
 
 Commands:
   collect  Read every provider that is on and save the values
@@ -51,6 +56,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return claude.Ingest(stdin, stdout, stderr, "")
 	case len(args) == 4 && slices.Equal(args[:3], []string{"ingest", "claude-statusline", "--then"}):
 		return claude.Ingest(stdin, stdout, stderr, args[3])
+	case len(args) == 0:
+		if !isTerminal(stdin) || !isTerminal(stdout) {
+			fmt.Fprintln(stderr, "burntop: the dashboard needs a terminal: use burntop status")
+			return 2
+		}
+		if _, err := command(context.Background(), "", false, stdout); err != nil {
+			fmt.Fprintf(stderr, "burntop: %v\n", err)
+			return 1
+		}
+		return 0
 	case len(args) != 1 || args[0] == "setup" || args[0] == "ingest":
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -74,8 +89,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 }
 
-// command runs a command that needs the configuration. It returns false if a
-// provider could not be read, which the command has already explained.
+func isTerminal(v any) bool {
+	f, ok := v.(interface{ Fd() uintptr })
+	return ok && term.IsTerminal(f.Fd())
+}
+
+// command runs a command that needs the configuration; without a name it is the
+// dashboard. It returns false if a provider could not be read, which the command
+// has already explained.
 func command(ctx context.Context, name string, asJSON bool, stdout io.Writer) (bool, error) {
 	path, err := config.DefaultPath()
 	if err != nil {
@@ -98,6 +119,9 @@ func command(ctx context.Context, name string, asJSON bool, stdout io.Writer) (b
 		return false, fmt.Errorf("%s: %w", path, err)
 	}
 	defer st.Close()
+	if name == "" {
+		return true, showDashboard(ctx, cfg, st)
+	}
 	if name == "collect" {
 		return collect.Run(ctx, stdout, cfg, st, collect.Options{})
 	}
@@ -110,4 +134,26 @@ func command(ctx context.Context, name string, asJSON bool, stdout io.Writer) (b
 		return true, status.WriteJSON(stdout, providers, now)
 	}
 	return true, status.Write(stdout, providers, now)
+}
+
+// showDashboard shows the screen, which reads the store and refreshes it.
+func showDashboard(ctx context.Context, cfg config.Config, st *store.Store) error {
+	return dashboard.Run(ctx, dashboard.Options{
+		Load: func(ctx context.Context) ([]status.Provider, error) {
+			return status.Load(ctx, cfg, st, time.Now())
+		},
+		Refresh: func(ctx context.Context, auto bool) (string, error) {
+			return refresh(ctx, cfg, st, collect.Options{Auto: auto, NoTerminal: true})
+		},
+		NoColor: os.Getenv("NO_COLOR") != "",
+	})
+}
+
+// refresh collects without printing. It returns why Claude Code was not asked,
+// if it was not.
+func refresh(ctx context.Context, cfg config.Config, st *store.Store, opts collect.Options) (string, error) {
+	var notAsked string
+	opts.NotAsked = func(line string) { notAsked = line }
+	_, err := collect.Run(ctx, io.Discard, cfg, st, opts)
+	return notAsked, err
 }

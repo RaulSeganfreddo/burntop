@@ -8,7 +8,7 @@ If `.local/SPEC.md` exists, read it before writing code: it holds the detailed d
 
 - Data flows one way: sources, then one adapter per provider, then a local SQLite store, then the dashboard and commands. The dashboard reads only the store and knows nothing about individual providers.
 - Every provider can be turned on or off. A disabled provider is not queried, but its history is kept.
-- Subscriptions and pay-as-you-go APIs have separate sections. A pay-as-you-go provider with an optional subscription is a single entry: its quota row appears only while the subscription is active.
+- The dashboard is one list with one entry per provider: a row for each subscription quota and, apart from them, a row for the pay-as-you-go spend and balance. An entry shows only the rows that apply now. Subscriptions come first, then providers with both, then pay as you go only.
 - Every value carries its source and age. Estimates and manual entries are marked as such.
 - A failing provider never blocks the others: its last value stays, with its age.
 

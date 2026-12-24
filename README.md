@@ -2,9 +2,9 @@
 
 btop for your AI usage and spend: a terminal dashboard that shows how much is left on your AI subscriptions and how much your pay-as-you-go APIs are costing.
 
-> **Early development.** The dashboard does not exist yet. For now burntop reads NanoGPT, DeepSeek, Mistral and the limits of Claude Code, saves the values and prints them.
+> **Early development.** burntop reads NanoGPT, DeepSeek, Mistral and the limits of Claude Code, saves the values and shows them in a dashboard.
 
-## Planned for the first version
+## What it reads
 
 - Claude Code: subscription limits, read from the official status line data
 - NanoGPT: balance, spend per API key, subscription quota
@@ -22,13 +22,53 @@ go build -o burntop .
 ./burntop doctor
 ./burntop collect
 ./burntop status
+./burntop
 ```
 
 - `doctor` checks that every source answers.
+- `burntop` without a command opens the dashboard.
 - `collect` reads balance, spend and quotas once and saves them. You can run it from a timer: it prints no values, and exits with an error if something could not be read.
 - `status` shows the saved values with their age, without using the network. `status --json` gives them to other programs: amounts are in millionths of the currency, times in UTC, and what is not known is `null`. New fields can appear; `version` changes only if a field is removed or changes meaning.
 
 Without a configuration file, burntop reads the keys from `NANOGPT_API_KEY`, `DEEPSEEK_API_KEY` and `MISTRAL_API_KEY`, and skips the providers whose key is not set. `doctor` reports the HTTP status, field names and types, never keys or values. No request uses a model.
+
+## Dashboard
+
+One entry for each provider, with a row for each quota of its subscription and one for its pay as you go spend and balance. Subscriptions come first, then providers with both, then pay as you go only. Below, the spend of each of the last 30 days. The values here are made up:
+
+```
+╭─ providers ──────────────────────────────────────────────────────────────────╮
+│ › Claude Code Pro       5h     ■■■■■■■■■■■■■■■■■■■■·······  74%  1h 20m  now │
+│                         7d     ■■■■■■■■■■·················  38%  3d 4h   now │
+│                                                                              │
+│   Mistral     EDU       month  ■■■························  12%  9d       2m │
+│                                                                              │
+│   NanoGPT     Sub+PAYG  week   ■■■■■■■■■■■················  41%  3d       2m │
+│                         spend  ▁▁▂▅█▂▇    $0.4200 today   $7.10 left      2m │
+│                                                                              │
+│   DeepSeek    PAYG      spend  ▁▁█▃▁▇█   ~$0.0800 today   $3.55 left      2m │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ spend per day: ~$0.5000 ───────────────────────── [today]  7 days  30 days ─╮
+│ $0.6000                                                       ▅   ▄          │
+│ $0.3000                                                     ▆ █   █          │
+│   $0.00 · · · · · · · · · · · · · · · · · · · · · · · ▃ ▃ █ █ █ █ █          │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ ↑↓ select   ⏎ details   tab period   r refresh   ? help   q quit
+```
+
+| Key | |
+| --- | --- |
+| `↑` `↓`, `j` `k` | select a provider, or scroll |
+| `enter` | details of the provider |
+| `esc` | back |
+| `tab`, `1` `2` `3` | spend of today, 7 days or 30 days |
+| `r` | read everything again |
+| `?` | help, with the meaning of the marks |
+| `q`, `ctrl+c` | quit |
+
+It reads the providers again when it opens and every 5 minutes. On its own it never runs Claude Code, leaves alone a provider that was tried less than 5 minutes ago, and for an hour one that answered "access denied" or "too many requests". `r` does what `collect` does. What the status line of Claude Code saves appears within a few seconds.
+
+It uses only the 16 colours of your terminal, so it follows its theme, and `NO_COLOR` turns them off. It adapts to the size of the window.
 
 ## Configuration
 
@@ -67,6 +107,8 @@ To store a key in the system keyring (KWallet or GNOME Keyring), run this and pa
 secret-tool store --label="burntop: DeepSeek" service burntop key deepseek
 ```
 
+While the dashboard is open, a `key_command` cannot ask for anything in the terminal: use a password manager that asks in a window of its own, or unlock it first.
+
 Prefer `key_command` to variables exported for your whole session: every program you start could read them, and some, such as Mistral's Vibe CLI, would use them instead of their own key.
 
 ## Claude Code
@@ -89,13 +131,13 @@ plan = "Pro" # only shown, any text you like
 
 From the JSON that Claude Code sends, burntop saves only the two limits, the session identifier and the time spent waiting for answers, which tells new data from old.
 
-With Claude Code turned on in the configuration file, `collect` also asks Claude Code itself, so that the limits can be updated while you are not using it:
+With Claude Code turned on in the configuration file, `collect` and `r` in the dashboard also ask Claude Code itself, so that the limits can be updated while you are not using it:
 
 ```sh
 claude -p "/usage" --safe-mode --no-session-persistence --output-format json --model haiku --max-turns 1 --tools ""
 ```
 
-- It runs at most every 5 minutes, only if no limit was saved in that time, and never inside Claude Code or the terminal of its IDE extensions, where the status line does the job. After a failure burntop waits an hour.
+- It runs at most every 5 minutes, only if no limit was saved in that time, and never inside Claude Code or the terminal of its IDE extensions, where the status line does the job. After a failure, or if you quit while it runs, burntop waits an hour.
 - It costs nothing today. If Claude Code ever reports a cost for it, or no longer says, burntop does not run it again for 7 days.
 - It gets only the environment variables it needs, never one with an API key.
 - Of the answer only the two percentages and their reset times are kept. The rest, which describes how you work, is never saved or shown.

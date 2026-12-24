@@ -60,6 +60,19 @@ type KeySpend struct {
 	Requests             int64
 }
 
+// DaySpend is what one key spent on one UTC day, as reported by the provider.
+type DaySpend struct {
+	Day, Label, Currency string
+	Net                  money.Micros // cost minus refunds, not below zero
+}
+
+// DayEstimate is the spend deduced for one UTC day.
+type DayEstimate struct {
+	Day     string
+	Partial bool // more can have been spent on it, before or after the samples
+	Estimate
+}
+
 // Estimate is the spend deduced from the changes of a balance.
 type Estimate struct {
 	Currency string
@@ -176,35 +189,30 @@ func (s *Store) Spend(ctx context.Context, providerID, fromDay, toDay string) ([
 		ORDER BY label, d.key, d.currency`, providerID, fromDay, toDay, official)
 }
 
+// DailySpend returns the spend of each key on each day from fromDay to toDay,
+// both included.
+func (s *Store) DailySpend(ctx context.Context, providerID, fromDay, toDay string) ([]DaySpend, error) {
+	return list(ctx, s.db, func(rows *sql.Rows, d *DaySpend) error {
+		return rows.Scan(&d.Day, &d.Label, &d.Currency, &d.Net)
+	}, `
+		SELECT d.day, coalesce(k.label, '') AS label, d.currency, max(sum(d.cost) - sum(d.refunded), 0)
+		FROM daily_spend AS d LEFT JOIN keys AS k ON k.provider = d.provider AND k.key = d.key
+		WHERE d.provider = ? AND d.day BETWEEN ? AND ? AND d.origin = ?
+		GROUP BY d.day, d.key, d.currency
+		ORDER BY d.day, label, d.key, d.currency`, providerID, fromDay, toDay, official)
+}
+
 // EstimatedSpend deduces the spend from the balance samples, for the times in
 // [from, to). A drop counts when it is seen; a rise is a top-up or a grant and
 // does not reduce the spend.
 func (s *Store) EstimatedSpend(ctx context.Context, providerID string, from, to time.Time) ([]Estimate, error) {
-	type sample struct {
-		currency string
-		total    money.Micros
-		at       int64
-	}
-	// The last sample before the range is needed too: the first drop in the
-	// range is measured from it. Older ones are left out, as years of them can
-	// pile up.
-	samples, err := list(ctx, s.db, func(rows *sql.Rows, p *sample) error {
-		return rows.Scan(&p.currency, &p.total, &p.at)
-	}, `
-		WITH before AS (
-			SELECT currency, max(observed_at) AS at FROM balance_samples
-			WHERE provider = ?1 AND observed_at < ?2
-			GROUP BY currency
-		)
-		SELECT currency, total, observed_at FROM balance_samples LEFT JOIN before USING (currency)
-		WHERE provider = ?1 AND observed_at < ?3 AND (at IS NULL OR observed_at >= at)
-		ORDER BY currency, observed_at`, providerID, from.UnixMilli(), to.UnixMilli())
+	samples, err := s.balanceSamples(ctx, providerID, from, to)
 	if err != nil {
 		return nil, err
 	}
 
 	var estimates []Estimate
-	var previous sample
+	var previous balanceSample
 	for i, p := range samples {
 		inRange := !fromMillis(p.at).Before(from)
 		if i == 0 || p.currency != previous.currency {
@@ -219,6 +227,81 @@ func (s *Store) EstimatedSpend(ctx context.Context, providerID string, from, to 
 		previous = p
 	}
 	return estimates, nil
+}
+
+// EstimatedDailySpend is EstimatedSpend one UTC day at a time, in one pass over
+// the samples. A day without samples is left out, as what was spent on it is
+// seen later, if at all: unless the balance was the same before and after it.
+func (s *Store) EstimatedDailySpend(ctx context.Context, providerID string, from, to time.Time) ([]DayEstimate, error) {
+	samples, err := s.balanceSamples(ctx, providerID, from, to)
+	if err != nil {
+		return nil, err
+	}
+
+	var days []DayEstimate
+	var previous balanceSample
+	for i, p := range samples {
+		first := i == 0 || p.currency != previous.currency
+		if at := fromMillis(p.at); !at.Before(from) {
+			day := at.Format(time.DateOnly)
+			n := len(days)
+			sameCurrency := n > 0 && days[n-1].Currency == p.currency
+			if !sameCurrency || days[n-1].Day != day {
+				if sameCurrency && p.total != previous.total {
+					// It can have been spent on that day, after its last sample.
+					days[n-1].Partial = true
+				}
+				if !first && p.total == previous.total {
+					gap := fromMillis(previous.at).Truncate(24*time.Hour).AddDate(0, 0, 1)
+					if gap.Before(from) {
+						gap = from
+					}
+					for ; gap.Format(time.DateOnly) < day; gap = gap.AddDate(0, 0, 1) {
+						days = append(days, DayEstimate{Day: gap.Format(time.DateOnly), Estimate: Estimate{Currency: p.currency}})
+					}
+				}
+				e := DayEstimate{Day: day, Partial: first, Estimate: Estimate{Currency: p.currency}}
+				if first {
+					e.Since = at
+				}
+				days = append(days, e)
+			}
+			today := &days[len(days)-1]
+			switch {
+			case first:
+			case p.total < previous.total:
+				today.Spent += previous.total - p.total
+			case p.total > previous.total:
+				// A top-up hides what was spent since the last sample.
+				today.Partial = true
+			}
+		}
+		previous = p
+	}
+	return days, nil
+}
+
+type balanceSample struct {
+	currency string
+	total    money.Micros
+	at       int64
+}
+
+// balanceSamples returns the samples in [from, to), by currency and time, and
+// the last one before them in each currency: the first drop in the range is
+// measured from it. Older ones are left out, as years of them can pile up.
+func (s *Store) balanceSamples(ctx context.Context, providerID string, from, to time.Time) ([]balanceSample, error) {
+	return list(ctx, s.db, func(rows *sql.Rows, p *balanceSample) error {
+		return rows.Scan(&p.currency, &p.total, &p.at)
+	}, `
+		WITH before AS (
+			SELECT currency, max(observed_at) AS at FROM balance_samples
+			WHERE provider = ?1 AND observed_at < ?2
+			GROUP BY currency
+		)
+		SELECT currency, total, observed_at FROM balance_samples LEFT JOIN before USING (currency)
+		WHERE provider = ?1 AND observed_at < ?3 AND (at IS NULL OR observed_at >= at)
+		ORDER BY currency, observed_at`, providerID, from.UnixMilli(), to.UnixMilli())
 }
 
 // list runs a query and reads each of its rows with scan.

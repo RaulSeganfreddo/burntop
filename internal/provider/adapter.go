@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -152,6 +154,29 @@ func (a adapter) text(s string) (string, bool) {
 		s = string(runes[:maxName])
 	}
 	return s, s != ""
+}
+
+// atOnce runs the tasks at the same time and waits for all of them. A panic of
+// one is passed on to the caller, which may have a screen to restore.
+func atOnce(tasks ...func()) {
+	var wg sync.WaitGroup
+	panicked := make(chan string, len(tasks))
+	for _, task := range tasks {
+		wg.Go(func() {
+			defer func() {
+				if p := recover(); p != nil {
+					panicked <- fmt.Sprintf("%v\n%s", p, debug.Stack())
+				}
+			}()
+			task()
+		})
+	}
+	wg.Wait()
+	select {
+	case p := <-panicked:
+		panic(p)
+	default:
+	}
 }
 
 // The helpers below take the text of a JSON value, so that no amount goes

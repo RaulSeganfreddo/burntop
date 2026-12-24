@@ -3,16 +3,21 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/RaulSeganfreddo/burntop/internal/collect"
+	"github.com/RaulSeganfreddo/burntop/internal/config"
+	"github.com/RaulSeganfreddo/burntop/internal/store"
 )
 
 func TestRunWithoutAValidCommand(t *testing.T) {
 	for _, args := range [][]string{
-		nil, {"madeup"}, {"doctor", "extra"},
+		{"madeup"}, {"doctor", "extra"},
 		{"status --json"}, {"status", "json"}, {"status", "--json", "extra"}, {"collect", "--json"},
 		{"setup"}, {"setup", "madeup"}, {"setup", "claude", "extra"},
 		{"ingest"}, {"ingest", "madeup"}, {"ingest", "claude-statusline", "extra"},
@@ -25,6 +30,27 @@ func TestRunWithoutAValidCommand(t *testing.T) {
 		if stdout.Len() != 0 || !strings.Contains(stderr.String(), "Usage:") {
 			t.Errorf("run(%q): stdout %q, stderr %q", args, stdout.String(), stderr.String())
 		}
+	}
+}
+
+func TestTheDashboardNeedsATerminal(t *testing.T) {
+	dir := isolate(t)
+	file, err := os.Create(filepath.Join(dir, "output"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	var stdout, stderr strings.Builder
+	for _, out := range []io.Writer{&stdout, file} {
+		stderr.Reset()
+		code := run(nil, strings.NewReader(""), out, &stderr)
+		if want := "burntop: the dashboard needs a terminal: use burntop status\n"; code != 2 || stderr.String() != want {
+			t.Errorf("code %d, stderr %q", code, stderr.String())
+		}
+	}
+	// Nothing was created.
+	if _, err := os.Stat(filepath.Join(dir, "data")); stdout.Len() != 0 || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stdout %q, data directory: %v", stdout.String(), err)
 	}
 }
 
@@ -195,5 +221,23 @@ func TestOnlyCollectRunsClaude(t *testing.T) {
 	}
 	if got := command("", "status"); !strings.Contains(got, "12%") || strings.Contains(got, "!") {
 		t.Errorf("status: %q", got)
+	}
+}
+
+func TestTheRefreshOfTheDashboardTellsWhyClaudeWasNotAsked(t *testing.T) {
+	// isolate sets CLAUDECODE, so Claude Code is never run.
+	dir := isolate(t)
+	st, err := store.Open(t.Context(), filepath.Join(dir, "usage.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cfg := config.Config{Providers: []config.Provider{{ID: "claude", Name: "Claude Code", Enabled: true}}}
+	got, err := refresh(t.Context(), cfg, st, collect.Options{})
+	if err != nil || !strings.HasPrefix(got, "Claude Code: not asked: ") {
+		t.Errorf("asked for: %q, %v", got, err)
+	}
+	if got, err := refresh(t.Context(), cfg, st, collect.Options{Auto: true}); err != nil || got != "" {
+		t.Errorf("automatic: %q, %v", got, err)
 	}
 }

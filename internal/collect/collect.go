@@ -3,12 +3,13 @@ package collect
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,12 +26,30 @@ type Options struct {
 	Getenv    func(string) string
 	Now       func() time.Time
 	Usage     func(context.Context) ([]byte, error) // runs /usage of Claude Code
+
+	// Auto is for a run that nobody asked for just now: it never runs /usage,
+	// and leaves alone the providers that were tried recently or said no.
+	Auto bool
+	// NoTerminal is for when the terminal shows a screen: the key commands
+	// cannot ask for anything there, and are stopped as a whole.
+	NoTerminal bool
+	// NotAsked, if set, gets the line that says why Claude Code was not run.
+	NotAsked func(string)
 }
+
+// How long an automatic run leaves a provider alone after trying it.
+const (
+	autoEvery    = 5 * time.Minute
+	refusedPause = time.Hour
+)
 
 // Run reads every provider that is on, once, and saves each outcome. It writes
 // to w one line for each provider and one for each problem, without values. It
 // returns false if something could not be read; not asking Claude Code because
 // it is too soon is not that. The error is about the database.
+//
+// If ctx is done while it runs, what failed because of that is not saved: it
+// says nothing about the providers.
 func Run(ctx context.Context, w io.Writer, cfg config.Config, st *store.Store, opts Options) (bool, error) {
 	if opts.Getenv == nil {
 		opts.Getenv = os.Getenv
@@ -52,19 +71,36 @@ func Run(ctx context.Context, w io.Writer, cfg config.Config, st *store.Store, o
 		if !p.Enabled || len(p.Keys) == 0 {
 			continue
 		}
-		credentials := p.Credentials(ctx, opts.Getenv)
 		// Without a file nobody asked for this provider.
-		if cfg.Default && !slices.ContainsFunc(credentials, wanted) {
+		if cfg.Default && !slices.ContainsFunc(p.Keys, isSet(opts.Getenv)) {
 			continue
 		}
+		// Before getting the keys: that can ask for a password.
+		reason, err := st.Claim(ctx, p.ID, started(opts.Now()), func(view store.View) string {
+			if opts.Auto && leftAlone(view, opts.Now()) {
+				return "it was tried recently"
+			}
+			return ""
+		})
+		if err != nil {
+			return false, err
+		}
+		if reason != "" {
+			continue
+		}
+		credentials := p.Credentials(ctx, opts.Getenv, opts.NoTerminal)
 		adapters = append(adapters, provider.New(p.ID, client, credentials, opts.Now))
 		names = append(names, p.Name)
 	}
 	// Claude Code takes no key: its limits come from running it. It is last, so
 	// that it delays none of the others.
-	usage, waiting, err := claudeUsage(ctx, cfg, st, opts)
-	if err != nil {
-		return false, err
+	var usage claudeAdapter
+	var waiting string
+	if !opts.Auto {
+		var err error
+		if usage, waiting, err = claudeUsage(ctx, cfg, st, opts); err != nil {
+			return false, err
+		}
 	}
 	if usage.adapter != nil {
 		adapters = append(adapters, usage.adapter)
@@ -84,20 +120,34 @@ func Run(ctx context.Context, w io.Writer, cfg config.Config, st *store.Store, o
 	for i, a := range adapters {
 		results[i] = make(chan outcome, 1)
 		running.Go(func() {
-			o := outcome{reads: a.Collect(requests)}
+			var o outcome
+			// A panic is passed on to the caller, which may have a screen to
+			// restore.
+			defer func() {
+				if p := recover(); p != nil {
+					o.panicked = fmt.Sprintf("%v\n%s", p, debug.Stack())
+				}
+				results[i] <- o
+			}()
+			o.reads = a.Collect(requests)
 			// At once: we can be stopped while others are still running.
 			for _, read := range o.reads {
+				if ctx.Err() != nil && !provider.Final(read.Problem) {
+					continue
+				}
 				if o.err = st.Save(context.WithoutCancel(ctx), a.ID(), read); o.err != nil {
 					break
 				}
 			}
-			results[i] <- o
 		})
 	}
 
 	ok := true
 	for i := range adapters {
 		o := <-results[i]
+		if o.panicked != "" {
+			panic(o.panicked)
+		}
 		if o.err != nil {
 			return false, o.err
 		}
@@ -119,14 +169,34 @@ func Run(ctx context.Context, w io.Writer, cfg config.Config, st *store.Store, o
 	}
 	if waiting != "" {
 		fmt.Fprintln(w, waiting)
+		if opts.NotAsked != nil {
+			opts.NotAsked(waiting)
+		}
 	}
 	return ok, nil
 }
 
+// started is what is saved before a provider is tried, so that the automatic
+// runs of two dashboards or of a timer do not add up, also if one is stopped
+// early.
+func started(now time.Time) provider.Read {
+	return provider.Read{Source: provider.SourceRefresh, At: now, Problem: provider.ProblemUnfinished}
+}
+
+// leftAlone tells whether an automatic run does not try the provider now, from
+// what is stored. A time in the future is from before the clock went back.
+func leftAlone(view store.View, now time.Time) bool {
+	return slices.ContainsFunc(view.Reads, func(r store.ReadStatus) bool {
+		age := now.Sub(r.TriedAt)
+		return age >= 0 && (age < autoEvery || age < refusedPause && provider.Refused(r.Problem))
+	})
+}
+
 // outcome is what one provider gave, and whether it was saved.
 type outcome struct {
-	reads []provider.Read
-	err   error
+	reads    []provider.Read
+	err      error
+	panicked string
 }
 
 type claudeAdapter struct {
@@ -159,4 +229,6 @@ func claudeUsage(ctx context.Context, cfg config.Config, st *store.Store, opts O
 	return claudeAdapter{usage, name}, "", nil
 }
 
-func wanted(c config.Credential) bool { return !errors.Is(c.Err, config.ErrNotSet) }
+func isSet(getenv func(string) string) func(config.Key) bool {
+	return func(k config.Key) bool { return strings.TrimSpace(getenv(k.Env)) != "" }
+}

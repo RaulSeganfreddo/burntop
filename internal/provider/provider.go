@@ -40,7 +40,25 @@ const (
 	// The attempt until it has an outcome, which it never gets if we are
 	// stopped.
 	ProblemUnfinished = "did not finish"
+	// ProblemCostUnknown reports that running Claude Code may have had a cost.
+	ProblemCostUnknown = "unexpected answer, which does not tell its cost"
 )
+
+// SourceRefresh is not something that is read: it says when a run last started to
+// try the provider.
+const SourceRefresh = "refresh"
+
+// Final tells whether an outcome counts also if the run was stopped: the others
+// can come from the stop.
+func Final(problem string) bool {
+	return problem == "" || problem == ProblemCost || problem == ProblemCostUnknown || Refused(problem)
+}
+
+// Refused tells whether a problem means that asking again soon is no use, or
+// unwelcome.
+func Refused(problem string) bool {
+	return problem == accessDenied || problem == tooManyRequests
+}
 
 // Describe names a source for the user, with the label of its key if any.
 func Describe(source, label string) string {

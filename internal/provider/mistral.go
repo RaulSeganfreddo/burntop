@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
-	"sync"
 	"time"
 )
 
@@ -22,12 +21,12 @@ func (m mistral) Collect(ctx context.Context) []Read {
 		{name: SourceQuota, url: mistralAPI + "/budget", parse: m.parseBudget},
 	}
 	reads := make([]Read, len(sources))
-	var wg sync.WaitGroup
+	tasks := make([]func(), len(sources))
 	for i, src := range sources {
 		src.method, src.header = http.MethodGet, bearer
-		wg.Go(func() { reads[i] = m.account(ctx, src) })
+		tasks[i] = func() { reads[i] = m.account(ctx, src) }
 	}
-	wg.Wait()
+	atOnce(tasks...)
 	return reads
 }
 

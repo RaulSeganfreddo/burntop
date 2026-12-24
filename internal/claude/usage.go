@@ -42,8 +42,6 @@ const (
 	// A window ends no later than its length from now, give or take the
 	// rounding of the text and the difference between two clocks.
 	resetSlack = 5 * time.Minute
-
-	costUnknown = "unexpected answer, which does not tell its cost"
 )
 
 // Claude Code was not even started: trying again is harmless.
@@ -111,7 +109,7 @@ func Wait(view store.View, now time.Time, inside bool) string {
 	switch {
 	case problem == provider.ProblemCost && within(costPause, tried):
 		return "the last time had a cost" + end(costPause)
-	case problem == costUnknown && within(costPause, tried):
+	case problem == provider.ProblemCostUnknown && within(costPause, tried):
 		return "the last time may have had a cost" + end(costPause)
 	case within(usageEvery, saved):
 		return "the limits were saved less than 5 minutes ago"
@@ -142,7 +140,7 @@ func parseUsage(out []byte, runErr error, now time.Time) ([]provider.Read, strin
 	case runErr != nil:
 		return nil, runErr.Error()
 	case answer.Cost == nil:
-		return nil, costUnknown
+		return nil, provider.ProblemCostUnknown
 	case jsonErr != nil || answer.IsError == nil:
 		return nil, "unexpected answer"
 	case *answer.IsError:

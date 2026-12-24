@@ -9,7 +9,7 @@ import (
 	"github.com/RaulSeganfreddo/burntop/internal/store"
 )
 
-func TestAmount(t *testing.T) {
+func TestMoney(t *testing.T) {
 	for _, c := range []struct {
 		value    money.Micros
 		currency string
@@ -25,8 +25,8 @@ func TestAmount(t *testing.T) {
 		{-3_550_000, "USD", "-$3.55"},
 		{12_000_000, "CNY", "12.00 CNY"},
 	} {
-		if got := amount(c.value, c.currency); got != c.want {
-			t.Errorf("amount(%d, %s) = %q, want %q", c.value, c.currency, got, c.want)
+		if got := Money(c.value, c.currency); got != c.want {
+			t.Errorf("Money(%d, %s) = %q, want %q", c.value, c.currency, got, c.want)
 		}
 	}
 }
@@ -40,8 +40,8 @@ func TestSpan(t *testing.T) {
 		48 * time.Hour:                "2d",
 		75*time.Hour + 10*time.Minute: "3d 3h",
 	} {
-		if got := span(d); got != want {
-			t.Errorf("span(%v) = %q, want %q", d, got, want)
+		if got := Span(d); got != want {
+			t.Errorf("Span(%v) = %q, want %q", d, got, want)
 		}
 	}
 }
@@ -65,8 +65,8 @@ func TestKind(t *testing.T) {
 		{store.View{Subscription: sub(provider.SubInactive, "FREE")}, "FREE"},
 		{store.View{Subscription: sub(provider.SubActive, "")}, "active"},
 	} {
-		if got := kind(Provider{View: c.view}); got != c.want {
-			t.Errorf("kind(%+v) = %q, want %q", c.view, got, c.want)
+		if got := Kind(Provider{View: c.view}); got != c.want {
+			t.Errorf("Kind(%+v) = %q, want %q", c.view, got, c.want)
 		}
 	}
 }
@@ -82,8 +82,8 @@ func TestPlanOfTheConfiguration(t *testing.T) {
 		// What the provider reports comes first.
 		{store.View{Subscription: &store.Subscription{Subscription: provider.Subscription{State: provider.SubActive, Plan: "Pro"}}}, "Pro"},
 	} {
-		if got := kind(Provider{Plan: "Max", View: c.view}); got != c.want {
-			t.Errorf("kind(%+v) = %q, want %q", c.view, got, c.want)
+		if got := Kind(Provider{Plan: "Max", View: c.view}); got != c.want {
+			t.Errorf("Kind(%+v) = %q, want %q", c.view, got, c.want)
 		}
 	}
 }

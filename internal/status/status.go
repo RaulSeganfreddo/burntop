@@ -17,6 +17,9 @@ import (
 // Periods are how many UTC days each amount of spend covers, today included.
 var Periods = [...]int{1, 7, 30}
 
+// ChartDays is how many UTC days have an amount of their own, today included.
+const ChartDays = 30
+
 // Provider is the state of one provider.
 type Provider struct {
 	ID, Name string
@@ -33,6 +36,8 @@ type Spend struct {
 	ReadAt    time.Time
 	Total     Amounts
 	Keys      []KeySpend // only for the providers that report spend per key
+	// Daily has one amount for each of the last ChartDays days, oldest first.
+	Daily [ChartDays]Amount
 }
 
 // KeySpend is what the keys with one label spent.
@@ -94,10 +99,14 @@ func Load(ctx context.Context, cfg config.Config, st *store.Store, now time.Time
 
 func isSpend(r store.ReadStatus) bool { return r.Source == provider.SourceSpend }
 
-// irrelevant tells whether there is nothing to say about asking for the limits:
-// it was turned off, it is probably still running, or the limits have arrived
-// another way since it failed. A cost stays in sight.
+// irrelevant tells whether a read says nothing to the user. That is so for the
+// start of a run, and for asking for the limits if it was turned off,
+// it is probably still running, or the limits have arrived another way since it
+// failed. A cost stays in sight.
 func irrelevant(r store.ReadStatus, p config.Provider, saved, now time.Time) bool {
+	if r.Source == provider.SourceRefresh {
+		return true
+	}
 	if r.Source != provider.SourceUsage {
 		return false
 	}
@@ -146,6 +155,10 @@ func reported(ctx context.Context, st *store.Store, p config.Provider, view stor
 		}
 	}
 
+	daily, err := st.DailySpend(ctx, p.ID, firstDay(now, ChartDays).Format(time.DateOnly), now.UTC().Format(time.DateOnly))
+	if err != nil {
+		return nil, err
+	}
 	readAt := lastReads(p, view)
 	var all []Spend
 	for _, currency := range distinct(currencies) {
@@ -170,6 +183,7 @@ func reported(ctx context.Context, st *store.Store, p config.Provider, view stor
 			}
 		}
 		spend.addUp(p)
+		spend.addUpDays(p, daily, now)
 		all = append(all, spend)
 	}
 	return all, nil
@@ -228,6 +242,32 @@ func (s *Spend) addUp(p config.Provider) {
 	}
 }
 
+// addUpDays sets the amount of each day, with the rules of addUp: a day is
+// known if the spend was read on it or later, and may be incomplete if that was
+// not after it ended. Refunds larger than the cost of their day are lost here,
+// so the days can add up to more than the total of a period.
+func (s *Spend) addUpDays(p config.Provider, rows []store.DaySpend, now time.Time) {
+	for i := range s.Daily {
+		start := firstDay(now, ChartDays-i)
+		day := &s.Daily[i]
+		for _, key := range s.Keys {
+			known := !key.ReadAt.Before(start)
+			ended := i < ChartDays-1
+			day.Partial = day.Partial || configured(p, key.Label) &&
+				(!known || ended && key.ReadAt.Before(start.AddDate(0, 0, 1)))
+			if !known {
+				continue
+			}
+			day.Known = true
+			for _, row := range rows {
+				if row.Day == start.Format(time.DateOnly) && row.Label == key.Label && row.Currency == s.Currency {
+					day.Value += row.Net
+				}
+			}
+		}
+	}
+}
+
 // estimated deduces the spend from the changes of the balance.
 func estimated(ctx context.Context, st *store.Store, id string, view store.View, now time.Time) ([]Spend, error) {
 	var all []Spend
@@ -251,6 +291,26 @@ func estimated(ctx context.Context, st *store.Store, id string, view store.View,
 						Since:   e.Since,
 					}
 				}
+			}
+		}
+	}
+	if len(all) == 0 {
+		return nil, nil
+	}
+	days, err := st.EstimatedDailySpend(ctx, id, firstDay(now, ChartDays), now.Add(time.Millisecond))
+	if err != nil {
+		return nil, err
+	}
+	for j := range all {
+		for i := range all[j].Daily {
+			start := firstDay(now, ChartDays-i)
+			for _, e := range days {
+				if e.Day != start.Format(time.DateOnly) || e.Currency != all[j].Currency {
+					continue
+				}
+				// The day of the last read can have more, unless it goes on.
+				last := i < ChartDays-1 && all[j].ReadAt.Before(start.AddDate(0, 0, 1))
+				all[j].Daily[i] = Amount{Value: e.Spent, Known: true, Partial: e.Partial || last, Since: e.Since}
 			}
 		}
 	}
