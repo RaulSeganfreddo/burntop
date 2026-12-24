@@ -3,7 +3,7 @@
 **btop for your AI usage.** A terminal dashboard that shows how much is left on your AI subscriptions and how much your pay-as-you-go APIs are costing.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-![Go 1.26 or later](https://img.shields.io/badge/go-1.26%2B-00ADD8?logo=go&logoColor=white)
+![Go 1.26.12 or later](https://img.shields.io/badge/go-1.26.12%2B-00ADD8?logo=go&logoColor=white)
 ![Platform: Linux](https://img.shields.io/badge/platform-Linux-555)
 
 ![The burntop dashboard: a list of providers with bars for their quotas, graphs of the limits over 7 days, the spend of each day and the cost of each model](docs/images/dashboard.png)
