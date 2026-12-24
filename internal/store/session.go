@@ -12,8 +12,13 @@ import (
 	"github.com/RaulSeganfreddo/burntop/internal/provider"
 )
 
-// How long a session that sends nothing new is remembered.
-const sessionMemory = 30 * 24 * time.Hour
+const (
+	// How long a session that sends nothing new is remembered.
+	sessionMemory = 30 * 24 * time.Hour
+	// Two resets closer than this are the same one: a source can give it to the
+	// second and another only to the minute.
+	sameReset = 2 * time.Minute
+)
 
 // SaveSession saves the quotas that a session of a program sends, all of them
 // or nothing.
@@ -135,7 +140,10 @@ func compare(ctx context.Context, tx *sql.Tx, providerID string, read provider.R
 		if err != nil {
 			return 0, err
 		}
-		o := cmp.Compare(q.ResetsAt.UnixMilli(), resetsAt.Int64)
+		o := 0
+		if apart := q.ResetsAt.Sub(fromMillis(resetsAt.Int64)); apart.Abs() >= sameReset {
+			o = cmp.Compare(apart, 0)
+		}
 		if o == 0 {
 			switch {
 			case q.UsedPercent == nil:

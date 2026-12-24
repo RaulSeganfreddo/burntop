@@ -33,6 +33,40 @@ func (s *Store) Save(ctx context.Context, providerID string, read provider.Read)
 	return nil
 }
 
+// Claim records that a read is about to start, unless refuse finds in what is
+// stored a reason not to, which is returned. It all happens in one transaction:
+// if several processes ask at the same time, each sees the ones before it.
+func (s *Store) Claim(ctx context.Context, providerID string, started provider.Read, refuse func(View) string) (string, error) {
+	reason, err := func() (string, error) {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return "", err
+		}
+		defer tx.Rollback()
+		view, err := readView(ctx, tx, providerID, started.At)
+		if err != nil {
+			return "", err
+		}
+		if reason := refuse(view); reason != "" {
+			return reason, nil
+		}
+		// Whatever the time of the last attempt: if the clock went back, this
+		// one is still the newest, and must not be forgotten.
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO reads (provider, source, label, tried_at, problem) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT DO UPDATE SET tried_at = excluded.tried_at, problem = excluded.problem`,
+			providerID, started.Source, started.Label, started.At.UnixMilli(), started.Problem)
+		if err != nil {
+			return "", err
+		}
+		return "", tx.Commit()
+	}()
+	if err != nil {
+		return "", fmt.Errorf("save the %s read of %s: %w", started.Source, providerID, err)
+	}
+	return reason, nil
+}
+
 func record(ctx context.Context, tx *sql.Tx, providerID string, read provider.Read) error {
 	at := read.At.UnixMilli()
 	// Two processes can read at the same time and save in either order: an

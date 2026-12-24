@@ -203,6 +203,8 @@ func TestRejects(t *testing.T) {
 		{"claude with key_command", "[providers.claude]\nkey_command = [" + q + "]\n", noKey},
 		{"claude with keys", "[providers.claude]\nkeys = []\n", noKey},
 		{"plan of another provider", ds + "plan = " + q + "\n", "deepseek: only claude can have a plan"},
+		{"usage_command of another provider", ds + "usage_command = false\n", "deepseek: only claude has usage_command"},
+		{"usage_command as a string", "[providers.claude]\nusage_command = " + q + "\n", "line 2" + badLine},
 		{"empty plan", "[providers.claude]\nplan = \"\"\n", badPlan},
 		{"long plan", "[providers.claude]\nplan = " + q + "\n", badPlan},
 		{"control character in plan", "[providers.claude]\nplan = \"a\\u001bb\"\n", badPlan},
@@ -328,6 +330,22 @@ func TestEveryProviderHasAHint(t *testing.T) {
 	for _, p := range defaults().Providers {
 		if p.Hint() == "" {
 			t.Errorf("%s has no hint", p.ID)
+		}
+	}
+}
+
+func TestUsageCommandIsOnUnlessTurnedOff(t *testing.T) {
+	for content, off := range map[string]bool{
+		"[providers.claude]\n":                        false,
+		"[providers.claude]\nusage_command = true\n":  false,
+		"[providers.claude]\nusage_command = false\n": true,
+	} {
+		cfg, err := load(t, content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := cfg.Providers[0]; !p.Enabled || p.NoUsageCommand != off {
+			t.Errorf("%q: got %+v", content, p)
 		}
 	}
 }

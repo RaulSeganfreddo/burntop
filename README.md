@@ -87,7 +87,22 @@ If you have a configuration file, turn Claude Code on there too:
 plan = "Pro" # only shown, any text you like
 ```
 
-From the JSON that Claude Code sends, burntop saves only the two limits, the session identifier and the time spent waiting for answers, which tells new data from old. It does not use your Claude login. The limits update only while you use Claude Code, so check their age.
+From the JSON that Claude Code sends, burntop saves only the two limits, the session identifier and the time spent waiting for answers, which tells new data from old.
+
+With Claude Code turned on in the configuration file, `collect` also asks Claude Code itself, so that the limits can be updated while you are not using it:
+
+```sh
+claude -p "/usage" --safe-mode --no-session-persistence --output-format json --model haiku --max-turns 1 --tools ""
+```
+
+- It runs at most every 5 minutes, only if no limit was saved in that time, and never inside Claude Code or the terminal of its IDE extensions, where the status line does the job. After a failure burntop waits an hour.
+- It costs nothing today. If Claude Code ever reports a cost for it, or no longer says, burntop does not run it again for 7 days.
+- It gets only the environment variables it needs, never one with an API key.
+- Of the answer only the two percentages and their reset times are kept. The rest, which describes how you work, is never saved or shown.
+- `claude` must be in the `PATH`, which is often short in a timer.
+- To turn it off, add `usage_command = false` under `[providers.claude]`.
+
+burntop itself never reads your Claude login. Check the age of the limits: they are only as new as the last time one of these two ways gave them.
 
 ## What the numbers mean
 

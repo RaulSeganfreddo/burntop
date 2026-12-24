@@ -125,6 +125,25 @@ func TestAKnownSessionCanGoDown(t *testing.T) {
 	shows(t, s, later(3), shown{"5h", 1, later(3)})
 }
 
+// One source gives a reset to the second, another only to the minute.
+func TestResetsLessThanTwoMinutesApartAreTheSame(t *testing.T) {
+	for _, apart := range []time.Duration{0, time.Minute, 2*time.Minute - time.Millisecond, -time.Minute, -2*time.Minute + time.Millisecond} {
+		s := newStore(t)
+		send(t, s, "a", "1", t0, five(50, reset5h, t0))
+		// Not behind because its reset is earlier, nor ahead because it is later.
+		send(t, s, "lower", "1", later(1), five(40, reset5h.Add(apart), later(1)))
+		shows(t, s, later(1), shown{"5h", 50, t0})
+		send(t, s, "higher", "1", later(2), five(60, reset5h.Add(apart), later(2)))
+		shows(t, s, later(2), shown{"5h", 60, later(2)})
+	}
+	s := newStore(t)
+	send(t, s, "a", "1", t0, five(50, reset5h, t0))
+	send(t, s, "earlier", "1", later(1), five(99, reset5h.Add(-2*time.Minute), later(1)))
+	shows(t, s, later(1), shown{"5h", 50, t0})
+	send(t, s, "later", "1", later(2), five(1, reset5h.Add(2*time.Minute), later(2)))
+	shows(t, s, later(2), shown{"5h", 1, later(2)})
+}
+
 // Claude Code drops a window when it is over, and runs the command again with
 // the same old values of the other one.
 func TestAWindowThatDisappearsIsNotNews(t *testing.T) {

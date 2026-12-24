@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRunWithoutAValidCommand(t *testing.T) {
@@ -32,6 +34,8 @@ func isolate(t *testing.T) string {
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	t.Setenv("XDG_DATA_HOME", filepath.Join(dir, "data"))
+	// With this, collect never runs the real Claude Code.
+	t.Setenv("CLAUDECODE", "1")
 	return dir
 }
 
@@ -122,7 +126,7 @@ func TestIngestThenStatus(t *testing.T) {
 }
 
 func TestClaudeAloneHasNothingToCollect(t *testing.T) {
-	_, stdout, stderr, code := runWithFile(t, "collect", "[providers.claude]\nplan = \"made-up\"\n")
+	_, stdout, stderr, code := runWithFile(t, "collect", "[providers.claude]\nplan = \"made-up\"\nusage_command = false\n")
 	if code != 0 || stderr != "" || stdout != "Nothing to read: no provider with an API key is turned on, or no key is set.\n" {
 		t.Errorf("code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
@@ -134,5 +138,55 @@ func TestClaudeAloneHasNothingToCollect(t *testing.T) {
 	want := "Claude Code  made-up\n  no data yet: run burntop setup claude, then use Claude Code\n"
 	if code != 0 || stderr != "" || stdout != want {
 		t.Errorf("status: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestOnlyCollectRunsClaude(t *testing.T) {
+	dir := isolate(t)
+	t.Setenv("CLAUDECODE", "")
+	// A fake claude, the only one that can be found. The shell is needed too.
+	bin, ran := t.TempDir(), filepath.Join(dir, "ran")
+	reset := time.Now().UTC().Add(time.Hour).Format("Jan 2, 3:04pm")
+	script := "#!/bin/sh\necho >> '" + ran + "'\nprintf '%s' '" +
+		`{"is_error":false,"total_cost_usd":0,"result":"Current session: 12% used · 40m of 5h · resets ` + reset + ` (UTC)"}` + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/bin/sh", filepath.Join(bin, "sh")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	config := filepath.Join(dir, "burntop", "config.toml")
+	if err := os.Mkdir(filepath.Dir(config), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte("[providers.claude]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	command := func(input string, args ...string) string {
+		var stdout, stderr strings.Builder
+		if code := run(args, strings.NewReader(input), &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+			t.Errorf("%v: code %d, stderr %q", args, code, stderr.String())
+		}
+		return stdout.String()
+	}
+	command("", "status")
+	command("", "doctor")
+	command(`{"session_id":"made-up"}`, "ingest", "claude-statusline", "--then", ":")
+	if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("claude ran", err)
+	}
+	if got := command("", "collect"); got != "Claude Code: ok\n" {
+		t.Errorf("collect: %q", got)
+	}
+	if got := command("", "collect"); got != "Claude Code: not asked: the limits were saved less than 5 minutes ago\n" {
+		t.Errorf("collect again: %q", got)
+	}
+	if data, err := os.ReadFile(ran); err != nil || string(data) != "\n" {
+		t.Errorf("claude ran %d times, %v", len(data), err)
+	}
+	if got := command("", "status"); !strings.Contains(got, "12%") || strings.Contains(got, "!") {
+		t.Errorf("status: %q", got)
 	}
 }

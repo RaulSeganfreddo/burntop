@@ -70,8 +70,9 @@ func Load(ctx context.Context, cfg config.Config, st *store.Store, now time.Time
 		perKey := len(view.Keys) > 0 || slices.ContainsFunc(view.Reads, isSpend)
 		// A label that is no longer in the configuration is not read any
 		// more: its last problem would stay forever.
+		saved := limitsSaved(view.Reads)
 		view.Reads = slices.DeleteFunc(view.Reads, func(r store.ReadStatus) bool {
-			return isSpend(r) && !configured(p, r.Label)
+			return isSpend(r) && !configured(p, r.Label) || irrelevant(r, p, saved, now)
 		})
 		if cfg.Default && len(view.Reads) == 0 {
 			continue
@@ -92,6 +93,28 @@ func Load(ctx context.Context, cfg config.Config, st *store.Store, now time.Time
 }
 
 func isSpend(r store.ReadStatus) bool { return r.Source == provider.SourceSpend }
+
+// irrelevant tells whether there is nothing to say about asking for the limits:
+// it was turned off, it is probably still running, or the limits have arrived
+// another way since it failed. A cost stays in sight.
+func irrelevant(r store.ReadStatus, p config.Provider, saved, now time.Time) bool {
+	if r.Source != provider.SourceUsage {
+		return false
+	}
+	running := r.Problem == provider.ProblemUnfinished && now.Sub(r.TriedAt) < time.Minute
+	return p.NoUsageCommand || running || r.Problem != provider.ProblemCost && saved.After(r.TriedAt)
+}
+
+// limitsSaved returns when a limit of a window was last saved, or the zero time.
+func limitsSaved(reads []store.ReadStatus) time.Time {
+	var last time.Time
+	for _, r := range reads {
+		if (r.Source == provider.SourceLimit5h || r.Source == provider.SourceLimit7d) && r.OKAt.After(last) {
+			last = r.OKAt
+		}
+	}
+	return last
+}
 
 func configured(p config.Provider, label string) bool {
 	return slices.ContainsFunc(p.Keys, func(k config.Key) bool { return k.Label == label })

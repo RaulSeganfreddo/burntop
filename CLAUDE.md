@@ -16,7 +16,7 @@ If `.local/SPEC.md` exists, read it before writing code: it holds the detailed d
 
 1. **No personal data in the repository.** Never commit keys, configuration, databases, real API responses, logs or transcripts. Test fixtures contain made-up values.
 2. **Never read, print or ask for API keys.** The user provides them through the environment or a command set in the configuration. The program never writes them to logs, errors or the database.
-3. **Never use Claude Code's OAuth token** (`~/.claude/.credentials.json`) or undocumented Anthropic endpoints. Claude limits come only from the status line.
+3. **Never use Claude Code's OAuth token** (`~/.claude/.credentials.json`) or undocumented Anthropic endpoints. Claude limits come only from the status line or from the official command `claude -p "/usage"`.
 4. **From transcripts and logs, extract only** identifiers, model, timestamp and token counts. Never message text.
 5. **Missing data is "unknown"**, never 0% and never a full allowance.
 6. **Never add together subscription fees, real spend and estimated value.**

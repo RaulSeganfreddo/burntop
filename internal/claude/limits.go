@@ -1,9 +1,9 @@
 // Package claude gets the subscription limits of Claude Code from its status
-// line, and configures the status line to send them.
+// line or from its /usage command, and configures the status line to send them.
 //
-// Of the document that Claude Code sends, only the identifier of the session,
-// the time spent waiting for the API and the limits are read: the rest holds
-// paths and names that must not be kept or shown.
+// Of the document that Claude Code sends to the status line, only the
+// identifier of the session, the time spent waiting for the API and the limits
+// are read: the rest holds paths and names that must not be kept or shown.
 package claude
 
 import (

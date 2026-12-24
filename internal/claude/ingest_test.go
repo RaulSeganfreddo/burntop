@@ -2,6 +2,7 @@ package claude
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -29,6 +30,16 @@ const asIngest = "BURNTOP_TEST_INGEST"
 func TestMain(m *testing.M) {
 	if command, ok := os.LookupEnv(asIngest); ok {
 		os.Exit(Ingest(os.Stdin, os.Stdout, os.Stderr, command))
+	}
+	if _, ok := os.LookupEnv(asUsage); ok {
+		out, err := RunUsage(context.Background())
+		// Time for a signal that was sent again to arrive.
+		time.Sleep(time.Second)
+		os.Stdout.Write(out)
+		if err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }

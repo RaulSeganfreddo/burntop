@@ -42,6 +42,8 @@ type Provider struct {
 	Mode    string // auto, sub, payg or both
 	Keys    []Key  // at least one if the provider is enabled and takes a key
 	Plan    string // for a provider that does not report its own
+	// NoUsageCommand keeps collect from asking Claude Code for its limits.
+	NoUsageCommand bool
 }
 
 // The fixed facts about a provider. One without env takes no key: its values
@@ -79,9 +81,10 @@ type file struct {
 }
 
 type fileProvider struct {
-	Enabled *bool   `toml:"enabled"`
-	Mode    *string `toml:"mode"`
-	Plan    *string `toml:"plan"`
+	Enabled      *bool   `toml:"enabled"`
+	Mode         *string `toml:"mode"`
+	Plan         *string `toml:"plan"`
+	UsageCommand *bool   `toml:"usage_command"`
 	keyOrigin
 	Keys []fileKey `toml:"keys"`
 }
@@ -273,6 +276,12 @@ func (s fileProvider) provider(k knownProvider) (Provider, error) {
 			return fail(fmt.Sprintf("plan must have 1 to %d printable characters", maxLabel))
 		}
 		p.Plan = *s.Plan
+	}
+	if s.UsageCommand != nil {
+		if id != "claude" {
+			return fail("only claude has usage_command")
+		}
+		p.NoUsageCommand = !*s.UsageCommand
 	}
 
 	direct := s.KeyEnv != nil || s.KeyCommand != nil

@@ -79,12 +79,15 @@ func (s *Store) Latest(ctx context.Context, providerID string, now time.Time) (V
 		return View{}, err
 	}
 	defer tx.Rollback()
+	return readView(ctx, tx, providerID, now)
+}
 
+func readView(ctx context.Context, tx *sql.Tx, providerID string, now time.Time) (View, error) {
 	var v View
 	var sub Subscription
 	var state string
 	var at int64
-	err = tx.QueryRowContext(ctx,
+	err := tx.QueryRowContext(ctx,
 		`SELECT state, plan, observed_at FROM subscriptions WHERE provider = ?`,
 		providerID).Scan(&state, &sub.Plan, &at)
 	switch {

@@ -29,6 +29,17 @@ const (
 	// keeps its last value.
 	SourceLimit5h = "5h limit"
 	SourceLimit7d = "7d limit"
+	// Asking Claude Code for both: the attempt, apart from what it finds.
+	SourceUsage = "usage command"
+)
+
+// Problems of SourceUsage that mean something to the rest of the program.
+const (
+	// It should cost nothing and did not, so it is not asked for a while.
+	ProblemCost = "/usage went to the model and had a cost"
+	// The attempt until it has an outcome, which it never gets if we are
+	// stopped.
+	ProblemUnfinished = "did not finish"
 )
 
 // Describe names a source for the user, with the label of its key if any.
