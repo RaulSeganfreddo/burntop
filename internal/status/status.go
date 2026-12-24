@@ -27,6 +27,10 @@ type Provider struct {
 	Hint     string // how to get the first values
 	store.View
 	Spend []Spend // by currency; empty if nothing is known about the spend
+
+	// Only LoadHistory sets these.
+	History [][]Use               // one for each of Quotas, oldest first
+	Models  [len(Periods)][]Model // by spend, the highest first
 }
 
 // Spend is what was spent in one currency.

@@ -18,10 +18,13 @@ const (
 	// The longest names kept in the columns of the list.
 	maxName, maxWindow = 20, 10
 
-	minBar, maxBar = 5, 40
-	// How many days the small chart of a row shows.
+	minBar = 5
+	// The longest bar in the details: the list uses the whole window.
+	maxBar = 40
+	// How many days the small chart of a row shows, if not all of ChartDays,
+	// and the shortest chart of the spend.
 	sparkDays = 7
-	// Below this width there are no charts.
+	// Below this width there are no limits over time and no chart of the spend.
 	chartsFrom = 60
 	// The narrowest place for what has no columns, next to the names.
 	noteRoom = 24
@@ -31,6 +34,7 @@ type entry struct {
 	id, name, kind string
 	rows           []row
 	notes          []note // what has no columns, after the rows
+	hue            role   // of its spend
 }
 
 type note struct {
@@ -49,7 +53,7 @@ type row struct {
 
 	// Of a row of pay as you go.
 	spent, balance string
-	days           []status.Amount // nil if nothing is known about the spend
+	days           []status.Amount // of ChartDays; nil if nothing is known about the spend
 }
 
 func newEntry(p status.Provider, period int, now time.Time) entry {
@@ -61,7 +65,9 @@ func newEntry(p status.Provider, period int, now time.Time) entry {
 		r := row{window: "spend", spent: status.Unknown, balance: "balance " + status.Unknown}
 		if i := slices.IndexFunc(p.Spend, func(s status.Spend) bool { return s.Currency == currency }); i >= 0 {
 			s := p.Spend[i]
-			r.spent, r.days, r.age = s.Text(marked(s.Total[period])), s.Daily[status.ChartDays-sparkDays:], s.ReadAt
+			var days [status.ChartDays]status.Amount
+			count(&days, s)
+			r.spent, r.days, r.age = s.Text(marked(s.Total[period])), days[:], s.ReadAt
 		}
 		for _, b := range p.Balances {
 			if b.Currency != currency {
@@ -99,7 +105,7 @@ func newEntry(p status.Provider, period int, now time.Time) entry {
 		if more := len(failures) - 1; more > 0 {
 			text += fmt.Sprintf(" (+%d more)", more)
 		}
-		e.notes = append(e.notes, note{text: text, style: colored(red)})
+		e.notes = append(e.notes, note{text: text, style: colored(badRole)})
 	}
 	return e
 }
@@ -120,7 +126,9 @@ func currencies(p status.Provider) []string {
 // columns is how wide each part of a row is.
 type columns struct {
 	name, kind, window, percent, reset, spent, period, balance, body, age, bar int
-	sparks                                                                     bool
+	// The small chart: how many days it shows, how many cells each has, how
+	// wide it is and how far from the spend. No days if there is no chart.
+	days, each, picture, gap int
 	// split puts the balance on a line of its own; stacked gives up on the
 	// columns, for a narrow window.
 	split, stacked bool
@@ -144,11 +152,16 @@ func (c columns) spendText() int {
 	return c.spent + 1 + c.period + 3 + c.balance
 }
 
-// The space between a small chart and its values.
-const sparkGap = 3
+// The space between a small chart and its values: of a few days, and of all of
+// them, which line up with the bars.
+const sparkGap, barGap = 3, 2
 
-func measure(entries []entry, period string, inner, screen int, now time.Time) columns {
-	c := columns{period: width(period)}
+func measure(entries []entry, inner, screen int, now time.Time) columns {
+	var c columns
+	// As wide as the longest, so that nothing moves with the period.
+	for _, days := range status.Periods {
+		c.period = max(c.period, width(status.PeriodName(days)))
+	}
 	for _, e := range entries {
 		c.name, c.kind = max(c.name, width(e.name)), max(c.kind, width(e.kind))
 		for _, r := range e.rows {
@@ -167,25 +180,24 @@ func measure(entries []entry, period string, inner, screen int, now time.Time) c
 	c.stacked = room < max(c.quotaText(), c.spendText()) || inner-c.indent() < noteRoom
 	if c.stacked {
 		// The names are on a line above: only the bar shares the line.
-		c.bar = min(inner-2-c.window-2-2-c.quotaText()-2-c.age, maxBar)
+		c.bar = inner - 2 - c.window - 2 - 2 - c.quotaText() - 2 - c.age
 	} else {
-		c.bar = min(room-c.quotaText()-2, maxBar)
+		c.bar, c.body = room-c.quotaText()-2, room
 	}
 	if c.bar < minBar {
 		c.bar = 0
 	}
 	// The charts go first, then the bars.
-	c.sparks = !c.stacked && screen >= chartsFrom && c.bar > 0 && c.spendText()+sparkDays+sparkGap <= room
-	if c.bar > 0 && c.percent > 0 {
-		c.body = c.bar + 2 + c.quotaText()
-	} else {
-		c.body = c.quotaText()
+	if c.stacked || screen < chartsFrom || c.bar == 0 || c.spent == 0 {
+		return c
 	}
-	spend := c.spendText()
-	if c.sparks {
-		spend += sparkDays + sparkGap
+	// All the days, under bars as wide as them, or else the last ones.
+	if long := room - barGap - max(c.quotaText(), c.spendText()); long >= status.ChartDays {
+		c.bar, c.picture, c.gap = long, long, barGap
+		c.days, c.each = status.ChartDays, long/status.ChartDays
+	} else if each := min((room-sparkGap-c.spendText())/sparkDays, 3); each > 0 {
+		c.days, c.each, c.picture, c.gap = sparkDays, each, sparkDays*each, sparkGap
 	}
-	c.body = max(c.body, spend)
 	return c
 }
 
@@ -197,10 +209,12 @@ func (c columns) indent() int { return 2 + c.name + 1 + c.kind + 2 }
 func (m *model) entries(inner int, spaced bool, now time.Time) (lines []line, from, to int) {
 	var all []entry
 	for _, p := range m.providers {
-		all = append(all, newEntry(p, m.period, now))
+		e := newEntry(p, m.period, now)
+		e.hue = hue(m.ranks[p.ID])
+		all = append(all, e)
 	}
 	period := status.PeriodName(status.Periods[m.period])
-	c := measure(all, period, inner, m.width, now)
+	c := measure(all, inner, m.width, now)
 	for i, e := range all {
 		if i > 0 && spaced {
 			lines = append(lines, nil)
@@ -223,9 +237,17 @@ func (m *model) entries(inner int, spaced bool, now time.Time) (lines []line, fr
 
 func marker(selected bool) (string, style) {
 	if selected {
-		return "› ", bold
+		return "▌ ", heading
 	}
 	return "  ", plain
+}
+
+// balanceText adds the balance of a row, with its last word dim.
+func balanceText(l line, text string) line {
+	if amount, found := strings.CutSuffix(text, " left"); found {
+		return l.add(amount, plain).add(" left", faint)
+	}
+	return l.add(text, plain)
 }
 
 func inColumns(e entry, c columns, selected bool, period string, inner int, now time.Time) []line {
@@ -237,7 +259,7 @@ func inColumns(e entry, c columns, selected bool, period string, inner int, now 
 		}
 		named = true
 		mark, s := marker(selected)
-		return textLine(mark, bold).add(padRight(e.name, c.name), s).space(1).add(padRight(e.kind, c.kind), plain).space(2)
+		return textLine(mark, s).add(padRight(e.name, c.name), s).space(1).add(padRight(e.kind, c.kind), plain).space(2)
 	}
 
 	var lines []line
@@ -250,18 +272,18 @@ func inColumns(e entry, c columns, selected bool, period string, inner int, now 
 			}
 			body = body.add(padLeft(status.Percent(r.used), c.percent), level(r.used)).space(2).add(shortReset(r.reset, now), plain)
 		} else {
-			if c.sparks {
+			if c.days > 0 {
 				var picture line
 				if r.days != nil {
-					picture = sparkline(r.days)
+					picture = sparkline(r.days[status.ChartDays-c.days:], c.each, e.hue)
 				}
-				body = picture.pad(sparkDays).space(sparkGap)
+				body = picture.pad(c.picture).space(c.gap)
 			}
-			body = body.add(padLeft(r.spent, c.spent), plain).space(1).add(padRight(period, c.period), plain)
+			body = body.add(padLeft(r.spent, c.spent), bold).space(1).add(padRight(period, c.period), faint)
 			if c.split {
-				below = line{}.space(c.indent()+c.window+2).add(r.balance, plain)
+				below = balanceText(line{}.space(c.indent()+c.window+2), r.balance)
 			} else {
-				body = body.space(3).add(padLeft(r.balance, c.balance), plain)
+				body = balanceText(body.space(3), padLeft(r.balance, c.balance))
 			}
 		}
 		l = l.join(body.pad(c.body)).space(2).add(padLeft(shortAge(r.age, now), c.age), faint)
@@ -287,7 +309,7 @@ func inColumns(e entry, c columns, selected bool, period string, inner int, now 
 // under them.
 func stacked(e entry, c columns, selected bool, period string, inner int, now time.Time) []line {
 	mark, s := marker(selected)
-	lines := []line{textLine(mark, bold).add(e.name, s).space(2).add(e.kind, plain)}
+	lines := []line{textLine(mark, s).add(e.name, s).space(2).add(e.kind, plain)}
 	for _, r := range e.rows {
 		var l line
 		// Aligned names and wide spaces only if there is room for them.
@@ -331,7 +353,7 @@ func stacked(e entry, c columns, selected bool, period string, inner int, now ti
 	return lines
 }
 
-// level is the colour of how much is used.
+// level is the style of the number that says how much is used.
 func level(used *float64) style {
 	if used == nil {
 		return plain
@@ -339,20 +361,37 @@ func level(used *float64) style {
 	// As the number is shown.
 	switch shown := math.RoundToEven(*used); {
 	case shown >= 90:
-		return colored(red)
+		return style{role: badRole, bold: true}
 	case shown >= 70:
-		return colored(yellow)
+		return style{role: warnRole, bold: true}
 	}
-	return colored(green)
+	return style{role: limitRole, bold: true}
 }
 
-// bar shows the used part of w cells. An unknown use has no bar.
+// bar shows the used part of w cells. Its colour changes along it, getting
+// closer to the limit. An unknown use has no bar.
 func bar(used *float64, w int) line {
 	if used == nil {
 		return line{}.space(w)
 	}
 	full := min(max(int(math.Round(*used/100*float64(w))), 0), w)
-	return textLine(strings.Repeat("■", full), level(used)).add(strings.Repeat("·", max(w-full, 0)), faint)
+	var l line
+	drawn := 0
+	// Where each colour ends, in cells: rounded down, so that a short bar has all
+	// of them.
+	for _, part := range []struct {
+		end   int
+		color role
+	}{{7 * w / 10, limitRole}, {9 * w / 10, warnRole}, {w, badRole}} {
+		if n := min(part.end, full) - drawn; n > 0 {
+			l = l.add(strings.Repeat("■", n), colored(part.color))
+			drawn += n
+		}
+	}
+	if full < w {
+		l = l.add(strings.Repeat("■", w-full), track)
+	}
+	return l
 }
 
 func shortReset(at, now time.Time) string {

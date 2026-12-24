@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"github.com/RaulSeganfreddo/burntop/internal/provider"
 	"github.com/RaulSeganfreddo/burntop/internal/status"
@@ -42,6 +43,7 @@ type model struct {
 	width, height int
 
 	providers []status.Provider // in the order of the list
+	ranks     map[string]int    // of those with a spend, for their colours
 	loaded    bool
 	loadErr   error
 	loading   bool
@@ -57,13 +59,19 @@ type model struct {
 	scroll   int // of the details and the help
 
 	refreshing  bool
-	asked       bool // the refresh that is running was asked for
-	again       bool // r was pressed during one that was not
+	refreshedAt time.Time // when the last refresh ended
+	asked       bool      // the refresh that is running was asked for
+	again       bool      // r was pressed during one that was not
 	refreshErr  error
 	nextRefresh time.Time
 	askedUntil  time.Time // r is ignored until then
 	note        string
+	noteStyle   style
 	noteUntil   time.Time
+
+	theme      int // index in themes
+	background bool
+	profile    colorprofile.Profile // what colours the terminal can show
 }
 
 type (
@@ -85,7 +93,59 @@ func newModel(ctx context.Context, opts Options, jobs *sync.WaitGroup) *model {
 		// Without the monotonic clock, which stops while the computer sleeps.
 		opts.now = func() time.Time { return time.Now().Round(0) }
 	}
-	return &model{ctx: ctx, opts: opts, jobs: jobs}
+	return &model{ctx: ctx, opts: opts, jobs: jobs, theme: themeIndex(opts.Theme), background: !opts.NoBackground}
+}
+
+// look is how the screen is painted now. A terminal with sixteen colours has
+// the theme made of them.
+func (m *model) look() look {
+	switch {
+	case m.opts.NoColor, m.profile == colorprofile.ASCII, m.profile == colorprofile.NoTTY:
+		return look{}
+	case m.profile == colorprofile.ANSI:
+		return look{theme: terminalTheme, background: m.background}
+	}
+	return look{theme: &themes[m.theme], background: m.background, indexed: m.profile == colorprofile.ANSI256}
+}
+
+// What the keys of the looks answer without colours.
+const noColours = "there are no colours here: themes change nothing"
+
+// tell shows a note at the bottom for a while.
+func (m *model) tell(text string, s style) {
+	m.note, m.noteStyle, m.noteUntil = text, s, m.opts.now().Add(noteFor)
+}
+
+// nextTheme goes to the theme by places further, and says how to keep it.
+func (m *model) nextTheme(by int) {
+	switch {
+	case m.look().theme == nil:
+		m.tell(noColours, bold)
+	case m.profile == colorprofile.ANSI:
+		m.tell("this terminal has 16 colours: only the terminal theme", bold)
+	default:
+		m.theme = (m.theme + by + len(themes)) % len(themes)
+		name := themes[m.theme].name
+		m.tell(fmt.Sprintf(`theme %s: to keep it, set theme = "%[1]s" under [dashboard]`, name), bold)
+	}
+}
+
+// toggleBackground turns the background of the theme on or off.
+func (m *model) toggleBackground() {
+	switch k := m.look(); {
+	case k.theme == nil:
+		m.tell(noColours, bold)
+		return
+	case k.theme.code != nil:
+		m.tell("this theme has the background of the terminal", bold)
+		return
+	}
+	m.background = !m.background
+	state := "off"
+	if m.background {
+		state = "on"
+	}
+	m.tell(fmt.Sprintf("background %s: to keep it, set background = %v under [dashboard]", state, m.background), bold)
 }
 
 // Init implements tea.Model.
@@ -155,6 +215,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 	case tea.KeyPressMsg:
 		return m, m.key(msg.String())
+	case tea.ColorProfileMsg:
+		m.profile = msg.Profile
 	case tickMsg:
 		now := m.opts.now()
 		var load, refresh tea.Cmd
@@ -168,8 +230,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case loadedMsg:
 		m.loading = false
 		m.loadErr = msg.err
-		if msg.err == nil {
+		// They are there even if only their history could not be read.
+		if msg.err == nil || msg.providers != nil {
 			m.providers, m.loaded = order(msg.providers), true
+			m.ranks = ranks(msg.providers)
 			m.reselect()
 		}
 		if m.reload {
@@ -178,11 +242,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case refreshedMsg:
 		now := m.opts.now()
-		m.refreshing, m.refreshErr = false, msg.err
+		m.refreshing, m.refreshErr, m.refreshedAt = false, msg.err, now
 		m.nextRefresh = now.Add(refreshEvery)
 		if msg.asked {
 			m.askedUntil = now.Add(askAgain)
-			m.note, m.noteUntil = msg.note, now.Add(noteFor)
+			m.tell(msg.note, colored(warnRole))
 		}
 		if m.again {
 			m.again = false
@@ -217,6 +281,12 @@ func (m *model) key(key string) tea.Cmd {
 		if m.screen == listScreen && len(m.providers) > 0 {
 			m.screen, m.scroll = detailScreen, 0
 		}
+	case "t":
+		m.nextTheme(1)
+	case "T":
+		m.nextTheme(-1)
+	case "b":
+		m.toggleBackground()
 	case "tab":
 		m.period = (m.period + 1) % len(status.Periods)
 	case "1", "2", "3":

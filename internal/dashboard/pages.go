@@ -75,7 +75,7 @@ func details(p status.Provider, w int, now time.Time) []line {
 	var problems []line
 	for _, r := range p.Reads {
 		if r.Problem != "" {
-			problems = append(problems, wrap(status.Problem(r, now), colored(red), w)...)
+			problems = append(problems, wrap(status.Problem(r, now), colored(badRole), w)...)
 		}
 	}
 	if problems != nil {
@@ -207,7 +207,9 @@ var keyHelp = [][2]string{
 	{"↑ ↓  j k", "select a provider, or scroll"},
 	{"enter", "details of the provider"},
 	{"esc", "back"},
-	{"tab  1 2 3", "spend of today, 7 days or 30 days"},
+	{"tab  1 2 3", "spend of today, 7 days or 30 days, and limits of 24h, 7 days or 30 days"},
+	{"t  T", "next or previous theme, until you quit"},
+	{"b", "background of the theme on or off, until you quit"},
 	{"r", "read everything again"},
 	{"?", "this help"},
 	{"q  ctrl+c", "quit"},
@@ -218,18 +220,21 @@ var markHelp = [][2]string{
 	{"+", "some of the spend may be missing"},
 	{"?", "in a chart, a day that is not known, or only in part"},
 	{"·", "in a chart, a day without spend"},
+	{"blank", "in a chart, a day from before the spend was known; in a graph, a time of which nothing is known"},
+	{"no bright edge", "in a graph, a time without reads: at least this was used"},
 	{"!", "a source could not be read"},
 	{status.Unknown, "burntop does not know: it is not zero"},
 }
 
 func help(w int) []line {
+	const names = 16 // with the space after the longest
 	var lines []line
 	table := func(rows [][2]string) {
 		for _, r := range rows {
-			name := padRight(r[0], 13)
-			for _, l := range wrap(r[1], plain, w-13) {
+			name := padRight(r[0], names)
+			for _, l := range wrap(r[1], plain, w-names) {
 				lines = append(lines, textLine(name, bold).join(l))
-				name = strings.Repeat(" ", 13)
+				name = strings.Repeat(" ", names)
 			}
 		}
 		lines = append(lines, nil)

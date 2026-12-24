@@ -409,3 +409,75 @@ func TestCurrencyDisappears(t *testing.T) {
 	equal(t, latest(t, s, t0).Balances,
 		[]Balance{{provider.Balance{Currency: "USD", Total: 4}, t0.Add(time.Hour)}})
 }
+
+func TestQuotaHistory(t *testing.T) {
+	s := newStore(t)
+	start := time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)
+	reset := start.Add(5 * time.Hour)
+	read := func(at time.Duration, used *float64, resets time.Time) {
+		t.Helper()
+		err := s.Save(t.Context(), "test", provider.Read{Source: provider.SourceQuota, At: start.Add(at),
+			Quotas: []provider.Quota{{Window: "5h", UsedPercent: used, ResetsAt: resets}, {Window: "other", UsedPercent: ptr(99.0), ResetsAt: resets}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	read(-3*time.Hour, ptr(5.0), reset)
+	read(-time.Hour, ptr(7.0), reset) // the last before the range
+	read(time.Minute, ptr(10.0), reset)
+	read(5*time.Minute, ptr(30.0), reset)
+	read(14*time.Minute, ptr(20.0), time.Time{})
+	read(15*time.Minute, nil, reset) // the next step
+	read(time.Hour, ptr(40.0), reset)
+	read(2*time.Hour, ptr(50.0), reset) // after the range
+
+	got, err := s.QuotaHistory(t.Context(), "test", "5h", start.Add(2*time.Minute), start.Add(time.Hour), 15*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := func(at time.Duration, used *float64, resets time.Time) QuotaRead {
+		return QuotaRead{At: start.Add(at), UsedPercent: used, ResetsAt: resets}
+	}
+	before := one(-time.Hour, ptr(7.0), reset)
+	equal(t, got, []QuotaStep{
+		{Start: start.Add(-time.Hour), First: before, Last: before},
+		// The step of the start is read whole.
+		{Start: start, First: one(time.Minute, ptr(10.0), reset), Last: one(14*time.Minute, ptr(20.0), time.Time{}), Peak: ptr(30.0)},
+		{Start: start.Add(15 * time.Minute), First: one(15*time.Minute, nil, reset), Last: one(15*time.Minute, nil, reset)},
+		{Start: start.Add(time.Hour), First: one(time.Hour, ptr(40.0), reset), Last: one(time.Hour, ptr(40.0), reset), Peak: ptr(40.0)},
+	})
+	got, err = s.QuotaHistory(t.Context(), "test", "none", start, start.Add(time.Hour), 15*time.Minute)
+	if err != nil || len(got) != 0 {
+		t.Errorf("no window: %v, %v", got, err)
+	}
+}
+
+func TestModelSpend(t *testing.T) {
+	s := newStore(t)
+	at := time.Date(2030, 1, 10, 12, 0, 0, 0, time.UTC)
+	row := func(day, model, currency string, cost, refunded money.Micros, requests int64, input, output *int64) provider.SpendRow {
+		return provider.SpendRow{Day: day, Model: model, Currency: currency, Cost: cost, Refunded: refunded, Requests: requests,
+			// Reasoning and cached tokens are in the other two.
+			Tokens: provider.Tokens{Input: input, Output: output, Reasoning: ptr(int64(1000)), CacheRead: ptr(int64(1000))}}
+	}
+	err := s.Save(t.Context(), "test", provider.Read{Source: provider.SourceSpend, Label: "work", At: at, Spend: &provider.Spend{
+		Key: "1", From: "2030-01-01", To: "2030-01-10", Rows: []provider.SpendRow{
+			row("2030-01-01", "a", "USD", 1000, 0, 100, ptr(int64(1)), ptr(int64(1))), // before the range
+			row("2030-01-09", "a", "USD", 10, 1, 2, ptr(int64(100)), ptr(int64(20))),
+			row("2030-01-10", "a", "USD", 5, 0, 3, ptr(int64(10)), ptr(int64(2))),
+			row("2030-01-09", "b", "USD", 0, 8, 0, nil, ptr(int64(7))),
+			row("2030-01-10", "c", "EUR", 4, 0, 1, nil, nil),
+		}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ModelSpend(t.Context(), "test", "2030-01-09", "2030-01-10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, got, []ModelSpend{
+		{Key: "1", Label: "work", Model: "a", Currency: "USD", Net: 14, Requests: 5, Tokens: 132, TokensKnown: true},
+		{Key: "1", Label: "work", Model: "b", Currency: "USD", Net: -8, Tokens: 7, TokensKnown: true, TokensPartial: true},
+		{Key: "1", Label: "work", Model: "c", Currency: "EUR", Net: 4, Requests: 1, TokensPartial: true},
+	})
+}

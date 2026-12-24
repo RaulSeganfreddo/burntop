@@ -311,3 +311,10 @@ func TestTheClockGoesBack(t *testing.T) {
 	r.started(false)
 	r.answers <- answer{}
 }
+
+// If only the history cannot be read, the rest is there, with the error.
+func TestAnErrorOfTheHistoryHidesNothing(t *testing.T) {
+	m := shown(80, 24, nil)
+	m.Update(loadedMsg{madeUp(), errors.New("made-up history error")})
+	contains(t, screenText(t, m), "Claude Code Pro", "74%", "made-up history error")
+}

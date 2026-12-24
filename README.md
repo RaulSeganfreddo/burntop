@@ -34,45 +34,102 @@ Without a configuration file, burntop reads the keys from `NANOGPT_API_KEY`, `DE
 
 ## Dashboard
 
-One entry for each provider, with a row for each quota of its subscription and one for its pay as you go spend and balance. Subscriptions come first, then providers with both, then pay as you go only. Below, the spend of each of the last 30 days. The values here are made up:
+One entry for each provider, with a row for each quota of its subscription and one for its pay as you go spend and balance. Subscriptions come first, then providers with both, then pay as you go only. Under the list are the limits over time and the spend of each day. The values here are made up:
 
 ```
-╭─ providers ──────────────────────────────────────────────────────────────────╮
-│ › Claude Code Pro       5h     ■■■■■■■■■■■■■■■■■■■■·······  74%  1h 20m  now │
-│                         7d     ■■■■■■■■■■·················  38%  3d 4h   now │
+ burntop                                     [today]  7 days  30 days     12:00
+╭─┐providers┌──────────────────────────────────────────────────────────────────╮
+│ ▌ Claude Code Pro       5h     ■■■■■■■■■■■■■■■■■■■■□□□□□□□  74%  1h 20m  now │
+│                         7d     ■■■■■■■■■■□□□□□□□□□□□□□□□□□  38%  3d 4h   now │
 │                                                                              │
-│   Mistral     EDU       month  ■■■························  12%  9d       2m │
+│   Mistral     EDU       month  ■■■□□□□□□□□□□□□□□□□□□□□□□□□  12%  9d       2m │
 │                                                                              │
-│   NanoGPT     Sub+PAYG  week   ■■■■■■■■■■■················  41%  3d       2m │
-│                         spend  ▁▁▂▅█▂▇    $0.4200 today   $7.10 left      2m │
+│   NanoGPT     Sub+PAYG  week   ■■■■■■■■■■■□□□□□□□□□□□□□□□□  41%  3d       2m │
+│                         spend  ▁▁▂▅█▂▇    $0.4200 today     $7.10 left    2m │
 │                                                                              │
-│   DeepSeek    PAYG      spend  ▁▁█▃▁▇█   ~$0.0800 today   $3.55 left      2m │
+│   DeepSeek    PAYG      spend  ▁▁█▃▁▇█   ~$0.0800 today     $3.55 left    2m │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-╭─ spend per day: ~$0.5000 ───────────────────────── [today]  7 days  30 days ─╮
-│ $0.6000                                                       ▅   ▄          │
-│ $0.3000                                                     ▆ █   █          │
-│   $0.00 · · · · · · · · · · · · · · · · · · · · · · · ▃ ▃ █ █ █ █ █          │
+╭─┐Claude Code 5h┌───┐74%┌─╮╭─┐Claude Code 7d┌─┐38%┌─╮╭─┐Mistral month┌──┐12%┌─╮
+│      ⢀                   ││                        ││                        │
+│     ⢀⣾                 ⢠ ││                        ││                        │
+│    ⢀⣾⣿                ⢠⣿ ││                        ││                        │
+│   ⢀⣾⣿⣿        ⣴      ⢀⣸⣿ ││                   ⣀⣀⣀⣀ ││                        │
+│  ⢀⣾⣿⣿⣿      ⣠⣾⣿     ⢀⣿⣿⣿ ││ ⣤⣤⣤⣤⣤⣤⣶⣶⣶⣶⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿ ││                        │
+│  ⣾⣿⣿⣿⣿     ⣴⣿⣿⣿     ⣾⣿⣿⣿ ││ ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿ ││ ⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶ │
+│ 24h ago              now ││ 24h ago            now ││ 24h ago            now │
+╰──────────────────────────╯╰────────────────────────╯╰────────────────────────╯
+╭─┐spend per day (UTC)┌───────────────────────────────────────┐~$0.5000 today┌─╮
+│                                                                              │
+│ $0.6000                                     ~$0.5100          ~$0.5000       │
+│                                              ⣶⣶⣶⣶⣶⣶⣶           ⣶⣶⣶⣶⣶⣶⣶       │
+│                                    ~$0.3300  ⣿⣿⣿⣿⣿⣿⣿           ⣿⣿⣿⣿⣿⣿⣿       │
+│                                     ⣤⣤⣤⣤⣤⣤⣤  ⣿⣿⣿⣿⣿⣿⣿           ⣿⣿⣿⣿⣿⣿⣿       │
+│ $0.3000                   ~$0.1800  ⣿⣿⣿⣿⣿⣿⣿  ⣿⣿⣿⣿⣿⣿⣿ ~$0.1900  ⣿⣿⣿⣿⣿⣿⣿       │
+│                            ⣤⣤⣤⣤⣤⣤⣤  ⣿⣿⣿⣿⣿⣿⣿  ⣿⣿⣿⣿⣿⣿⣿  ⣤⣤⣤⣤⣤⣤⣤  ⣿⣿⣿⣿⣿⣿⣿       │
+│         ~$0.0600 ~$0.0700  ⣿⣿⣿⣿⣿⣿⣿  ⣿⣿⣿⣿⣿⣿⣿  ⣿⣿⣿⣿⣿⣿⣿  ⣿⣿⣿⣿⣿⣿⣿  ⣿⣿⣿⣿⣿⣿⣿       │
+│   $0.00  ⣶⣶⣶⣶⣶⣶⣶  ⣿⣿⣿⣿⣿⣿⣿  ⣿⣿⣿⣿⣿⣿⣿  ⣿⣿⣿⣿⣿⣿⣿  ⣿⣿⣿⣿⣿⣿⣿  ⣿⣿⣿⣿⣿⣿⣿  ⣿⣿⣿⣿⣿⣿⣿       │
+│           Fri 4    Sat 5    Sun 6    Mon 7    Tue 8    Wed 9    today        │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- ↑↓ select   ⏎ details   tab period   r refresh   ? help   q quit
+ ↑↓ select   ⏎ details   tab period   t theme   r refresh   ? help   q quit
 ```
+
+From 120 columns, the models are beside the spend. This is their box, cut out of a wide screen:
+
+```
+╭─┐models┌──────────────────────────────────────────────────────────────┐NanoGPT, 30 days┌─╮
+│ model          key                                             requests  tokens    spend │
+│ atlas-ultra    work  ■■■■■■■■■■■■■■■□□□□□□□□□□□□□□□□□□□□□□□□□        42  610.0K    $3.05 │
+│ atlas-deep     work  ■■■■■■■■■■□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□       180    2.3M    $2.15 │
+│ atlas-one      home  ■■■■■■■□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□       640    5.8M    $1.40 │
+│ atlas-halberd  work  ■■■■□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□        95  900.0K  $0.8000 │
+│ atlas-maria    work  ■■■□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□       130    1.2M  $0.6000 │
+│ atlas-flash    home  ■□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□□     4,800   12.5M  $0.2500 │
+╰──────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+On the screen, the empty part of a bar is dim, the graphs have a bright edge over a faded body, and in the spend each provider has its own colour, named in a legend.
+
+- **Limits.** One box for each quota, with its use from 0 to 100% over the last 24 hours, 7 days or 30 days. Where nothing was read the graph is blank. After a read, at least that much was used until the window is reset: the graph stays there, without its bright edge, up to the next read or the reset. With too many quotas for the width, those of the selected provider are always shown.
+- **Spend.** One column for each of the last 7 days, or 30. They are UTC days, so the numbers of today can differ from those of a website that uses your time zone. The days outside the period are faded. `·` is a day without spend and `?` a day that is not known, or only in part. A day is blank if it is from before burntop knew the spend: a line under the chart says whose spend is not counted in all the days.
+- **Models.** What each model and key spent in the period, with requests and tokens, for the selected provider or else the first that reports it. Today that is NanoGPT.
+- From 140 columns, the details of the selected provider are beside the list. If they do not fit, `enter` opens them on a page of their own.
+- The small chart of a row covers 30 days if there is room for them, else 7.
 
 | Key | |
 | --- | --- |
 | `↑` `↓`, `j` `k` | select a provider, or scroll |
 | `enter` | details of the provider |
 | `esc` | back |
-| `tab`, `1` `2` `3` | spend of today, 7 days or 30 days |
+| `tab`, `1` `2` `3` | today, 7 days or 30 days; for the limits, 24 hours, 7 days or 30 days |
+| `t` `T` | next or previous theme |
+| `b` | background of the theme on or off |
 | `r` | read everything again |
 | `?` | help, with the meaning of the marks |
 | `q`, `ctrl+c` | quit |
 
 It reads the providers again when it opens and every 5 minutes. On its own it never runs Claude Code, leaves alone a provider that was tried less than 5 minutes ago, and for an hour one that answered "access denied" or "too many requests". `r` does what `collect` does. What the status line of Claude Code saves appears within a few seconds.
 
-It uses only the 16 colours of your terminal, so it follows its theme, and `NO_COLOR` turns them off. It adapts to the size of the window.
+It uses the whole window and adapts to its size: a narrow or low one loses the models first, then the limits, the spend and the bars, and keeps the numbers.
+
+### Themes
+
+The colours come from well known themes: [Ayu](https://github.com/ayu-theme/ayu-colors) (the default), [Catppuccin](https://github.com/catppuccin/catppuccin), [Dracula](https://github.com/dracula/dracula-theme), [Gruvbox](https://github.com/morhetz/gruvbox), [Monokai](https://monokai.pro), [Nord](https://github.com/nordtheme/nord) and [Tokyo Night](https://github.com/tokyo-night/tokyo-night-vscode-theme). Thanks to their authors. A theme paints its background over the whole window, and its faint text is lightened where needed to stay readable.
+
+`terminal` uses only the 16 colours of your terminal, so it follows its theme. A terminal with only 16 colours gets it in any case, and `NO_COLOR` turns colours off: the empty part of a bar then has hollow squares.
+
+`t`, `T` and `b` change the look until you quit. To keep it, set it in the configuration file:
+
+```toml
+[dashboard]
+theme = "ayu"     # ayu, catppuccin, dracula, gruvbox, monokai, nord, tokyo-night or terminal
+background = true # false leaves the background of your terminal
+```
+
+burntop never writes that file.
 
 ## Configuration
 
-burntop reads `~/.config/burntop/config.toml`, or `$XDG_CONFIG_HOME/burntop/config.toml` if that variable is set. Only the providers listed there are used. The file says where to find each key and never contains the key itself:
+burntop reads `~/.config/burntop/config.toml`, or `$XDG_CONFIG_HOME/burntop/config.toml` if that variable is set. Only the providers listed there are used; a file with nothing but `[dashboard]` keeps them all, as without a file. The file says where to find each key and never contains the key itself:
 
 ```toml
 [providers.deepseek]

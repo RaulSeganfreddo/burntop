@@ -140,12 +140,19 @@ func command(ctx context.Context, name string, asJSON bool, stdout io.Writer) (b
 func showDashboard(ctx context.Context, cfg config.Config, st *store.Store) error {
 	return dashboard.Run(ctx, dashboard.Options{
 		Load: func(ctx context.Context) ([]status.Provider, error) {
-			return status.Load(ctx, cfg, st, time.Now())
+			now := time.Now()
+			providers, err := status.Load(ctx, cfg, st, now)
+			if err != nil {
+				return nil, err
+			}
+			return providers, status.LoadHistory(ctx, st, providers, now)
 		},
 		Refresh: func(ctx context.Context, auto bool) (string, error) {
 			return refresh(ctx, cfg, st, collect.Options{Auto: auto, NoTerminal: true})
 		},
-		NoColor: os.Getenv("NO_COLOR") != "",
+		NoColor:      os.Getenv("NO_COLOR") != "",
+		Theme:        cfg.Dashboard.Theme,
+		NoBackground: !cfg.Dashboard.Background,
 	})
 }
 

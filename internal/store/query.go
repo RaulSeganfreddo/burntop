@@ -66,6 +66,32 @@ type DaySpend struct {
 	Net                  money.Micros // cost minus refunds, not below zero
 }
 
+// ModelSpend is what one key spent on one model, as reported by the provider.
+type ModelSpend struct {
+	Key, Label, Model, Currency string
+	Net                         money.Micros // cost minus refunds; it can be negative
+	Requests                    int64
+	// Tokens adds up the known input and output tokens. Reasoning and cached
+	// tokens are parts of those, so they are not added again.
+	Tokens        int64
+	TokensKnown   bool // if false, Tokens means nothing
+	TokensPartial bool // some counts are unknown
+}
+
+// QuotaRead is one read of one window of a quota.
+type QuotaRead struct {
+	At          time.Time
+	UsedPercent *float64  // nil is unknown
+	ResetsAt    time.Time // zero if unknown
+}
+
+// QuotaStep sums up the reads of a window in one step of time.
+type QuotaStep struct {
+	Start       time.Time
+	First, Last QuotaRead
+	Peak        *float64 // the highest use, nil if unknown in all of them
+}
+
 // DayEstimate is the spend deduced for one UTC day.
 type DayEstimate struct {
 	Day     string
@@ -126,10 +152,19 @@ func readView(ctx context.Context, tx *sql.Tx, providerID string, now time.Time)
 		}
 		return nil
 	}, `
-		SELECT quota_window, used_percent, resets_at, observed_at FROM quota_samples AS q
-		WHERE provider = ? AND observed_at =
-			(SELECT max(ok_at) FROM reads WHERE provider = q.provider AND source = q.source)
-		ORDER BY source, quota_window`, providerID)
+		-- Each window is looked up, not each sample: there are very many of them.
+		WITH RECURSIVE windows(name) AS (
+			SELECT min(quota_window) FROM quota_samples WHERE provider = ?1
+			UNION ALL
+			SELECT (SELECT min(quota_window) FROM quota_samples WHERE provider = ?1 AND quota_window > name)
+			FROM windows WHERE name IS NOT NULL
+		)
+		SELECT q.quota_window, q.used_percent, q.resets_at, q.observed_at
+		FROM windows AS w
+		CROSS JOIN (SELECT source, max(ok_at) AS at FROM reads WHERE provider = ?1 GROUP BY source) AS r
+		CROSS JOIN quota_samples AS q ON q.provider = ?1 AND q.quota_window = w.name AND q.observed_at = r.at
+		WHERE q.source = r.source
+		ORDER BY q.source, q.quota_window`, providerID)
 	if err != nil {
 		return View{}, err
 	}
@@ -200,6 +235,65 @@ func (s *Store) DailySpend(ctx context.Context, providerID, fromDay, toDay strin
 		WHERE d.provider = ? AND d.day BETWEEN ? AND ? AND d.origin = ?
 		GROUP BY d.day, d.key, d.currency
 		ORDER BY d.day, label, d.key, d.currency`, providerID, fromDay, toDay, official)
+}
+
+// ModelSpend returns what each key spent on each model from fromDay to toDay,
+// both included.
+func (s *Store) ModelSpend(ctx context.Context, providerID, fromDay, toDay string) ([]ModelSpend, error) {
+	return list(ctx, s.db, func(rows *sql.Rows, m *ModelSpend) error {
+		return rows.Scan(&m.Key, &m.Label, &m.Model, &m.Currency, &m.Net, &m.Requests,
+			&m.Tokens, &m.TokensKnown, &m.TokensPartial)
+	}, `
+		SELECT d.key, coalesce(k.label, '') AS label, d.model, d.currency,
+			sum(d.cost) - sum(d.refunded), sum(d.requests),
+			coalesce(sum(d.input_tokens), 0) + coalesce(sum(d.output_tokens), 0),
+			count(d.input_tokens) + count(d.output_tokens) > 0,
+			count(d.input_tokens) + count(d.output_tokens) < 2 * count(*)
+		FROM daily_spend AS d LEFT JOIN keys AS k ON k.provider = d.provider AND k.key = d.key
+		WHERE d.provider = ? AND d.day BETWEEN ? AND ? AND d.origin = ?
+		GROUP BY d.key, d.model, d.currency
+		ORDER BY label, d.key, d.model, d.currency`, providerID, fromDay, toDay, official)
+}
+
+// QuotaHistory returns the reads of one window from from to to, summed up by
+// steps of that length, oldest first: steps without reads are left out. The
+// step that holds from is read whole. Before the others comes one for the last
+// read before it, if any, with no Peak.
+func (s *Store) QuotaHistory(ctx context.Context, providerID, window string, from, to time.Time, step time.Duration) ([]QuotaStep, error) {
+	// Steps are counted from 1970.
+	length := step.Milliseconds()
+	start := from.UnixMilli() / length * length
+	return list(ctx, s.db, func(rows *sql.Rows, q *QuotaStep) error {
+		var first, last int64
+		var firstReset, lastReset sql.NullInt64
+		err := rows.Scan(&first, &q.First.UsedPercent, &firstReset, &last, &q.Last.UsedPercent, &lastReset, &q.Peak)
+		q.Start = fromMillis(first / length * length)
+		q.First.At, q.Last.At = fromMillis(first), fromMillis(last)
+		if firstReset.Valid {
+			q.First.ResetsAt = fromMillis(firstReset.Int64)
+		}
+		if lastReset.Valid {
+			q.Last.ResetsAt = fromMillis(lastReset.Int64)
+		}
+		return err
+	}, `
+		WITH steps AS (
+			SELECT min(observed_at) AS first, max(observed_at) AS last, max(used_percent) AS peak
+			FROM quota_samples
+			WHERE provider = ?1 AND quota_window = ?2 AND observed_at >= ?3 AND observed_at <= ?4
+			GROUP BY observed_at / ?5
+			UNION ALL
+			SELECT * FROM (
+				SELECT observed_at, observed_at, NULL FROM quota_samples
+				WHERE provider = ?1 AND quota_window = ?2 AND observed_at < ?3
+				ORDER BY observed_at DESC LIMIT 1
+			)
+		)
+		SELECT f.observed_at, f.used_percent, f.resets_at, l.observed_at, l.used_percent, l.resets_at, s.peak
+		FROM steps AS s
+		JOIN quota_samples AS f ON f.provider = ?1 AND f.quota_window = ?2 AND f.observed_at = s.first
+		JOIN quota_samples AS l ON l.provider = ?1 AND l.quota_window = ?2 AND l.observed_at = s.last
+		ORDER BY s.first`, providerID, window, start, to.UnixMilli(), length)
 }
 
 // EstimatedSpend deduces the spend from the balance samples, for the times in

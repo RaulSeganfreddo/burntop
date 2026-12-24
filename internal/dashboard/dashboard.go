@@ -30,6 +30,10 @@ type Options struct {
 	Refresh func(ctx context.Context, auto bool) (string, error)
 	// NoColor keeps to bold and dim.
 	NoColor bool
+	// Theme names the colours, and NoBackground keeps those of the terminal
+	// behind the text. Both can be changed with a key while it runs.
+	Theme        string
+	NoBackground bool
 	// Input and Output replace the terminal in tests.
 	Input  io.Reader
 	Output io.Writer

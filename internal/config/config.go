@@ -1,5 +1,5 @@
-// Package config reads the file that says which providers are on and where
-// each API key comes from. The file holds no keys.
+// Package config reads the file that says which providers are on, where each
+// API key comes from and how the dashboard looks. The file holds no keys.
 //
 // No error repeats anything from the file: a key pasted in the wrong place
 // must not end up on the screen or in a report.
@@ -28,10 +28,23 @@ const (
 	maxLabel = 24
 )
 
+// Themes are the colour themes of the dashboard, in the order it goes through
+// them. The first one is used if none is set.
+var Themes = []string{"ayu", "catppuccin", "dracula", "gruvbox", "monokai", "nord", "tokyo-night", "terminal"}
+
 // Config is what the user asked for.
 type Config struct {
-	Default   bool       // there is no file: these are the built-in settings
+	// Default is set if there is no file, or none of its settings are about
+	// providers: these are the built-in ones.
+	Default   bool
 	Providers []Provider // fixed order: claude, nanogpt, deepseek, mistral
+	Dashboard Dashboard
+}
+
+// Dashboard is how the dashboard looks.
+type Dashboard struct {
+	Theme      string // one of Themes
+	Background bool   // the theme paints its background
 }
 
 // Provider is the settings of one provider.
@@ -78,6 +91,14 @@ var (
 // missing from one that is empty.
 type file struct {
 	Providers map[string]fileProvider `toml:"providers"`
+	Dashboard *fileDashboard          `toml:"dashboard"`
+	// listed is set if there is a table of providers, even an empty one.
+	listed bool
+}
+
+type fileDashboard struct {
+	Theme      *string `toml:"theme"`
+	Background *bool   `toml:"background"`
 }
 
 type fileProvider struct {
@@ -110,7 +131,8 @@ func DefaultPath() (string, error) {
 
 // Load reads and checks the file at path. A missing file gives the default
 // configuration: every provider on, with its key, if any, in the usual
-// variable.
+// variable. So does a file with settings for the dashboard only, apart from
+// those.
 func Load(path string) (Config, error) {
 	data, err := read(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -125,6 +147,16 @@ func Load(path string) (Config, error) {
 	}
 
 	var cfg Config
+	dashboard, err := f.Dashboard.settings()
+	if err != nil {
+		return Config{}, err
+	}
+	if f.Dashboard != nil && !f.listed {
+		cfg = defaults()
+		cfg.Dashboard = dashboard
+		return cfg, nil
+	}
+	cfg.Dashboard = dashboard
 	for _, k := range known {
 		p := Provider{ID: k.id, Name: k.name, Mode: "auto"}
 		if settings, ok := f.Providers[k.id]; ok {
@@ -137,8 +169,27 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
+// settings checks the table of the dashboard, which can be missing.
+func (d *fileDashboard) settings() (Dashboard, error) {
+	out := Dashboard{Theme: Themes[0], Background: true}
+	if d == nil {
+		return out, nil
+	}
+	if d.Theme != nil {
+		if !slices.Contains(Themes, *d.Theme) {
+			last := len(Themes) - 1
+			return Dashboard{}, fmt.Errorf("dashboard: theme must be %s or %s", strings.Join(Themes[:last], ", "), Themes[last])
+		}
+		out.Theme = *d.Theme
+	}
+	if d.Background != nil {
+		out.Background = *d.Background
+	}
+	return out, nil
+}
+
 func defaults() Config {
-	cfg := Config{Default: true}
+	cfg := Config{Default: true, Dashboard: Dashboard{Theme: Themes[0], Background: true}}
 	for _, k := range known {
 		p := Provider{ID: k.id, Name: k.name, Enabled: true, Mode: "auto"}
 		if k.env != "" {
@@ -237,6 +288,7 @@ func parse(data []byte) (file, error) {
 	if hasCapitals(names) {
 		return file{}, errors.New("unknown setting: setting names are lower case")
 	}
+	_, f.listed = names["providers"]
 	return f, nil
 }
 

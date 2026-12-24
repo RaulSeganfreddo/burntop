@@ -11,27 +11,89 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// Only the sixteen colours of the terminal are used, so that the screen follows
-// its theme, light or dark. Nothing is told by colour alone.
-const (
-	red    = 31
-	green  = 32
-	yellow = 33
-	cyan   = 36
-)
+// How much of its colour a faded text keeps. With 256 colours it keeps more, or
+// it would come out gray.
+const fade, fadeIndexed = 0.45, 0.6
 
+// The same for what is out of the way.
+const away, awayIndexed = 0.25, 0.45
+
+// style is how a text looks. Nothing is told by colour alone.
 type style struct {
-	color     int // as its SGR code, or zero for the colour of the terminal
-	bold, dim bool
+	role  role
+	bold  bool
+	faded bool // drawn towards the background, such as the body of a graph
+	away  bool // even more so, such as the days outside the period
 }
 
 var (
 	plain = style{}
 	bold  = style{bold: true}
-	faint = style{dim: true}
+	faint = style{role: faintRole}
+	// heading is the name and the mark of the selection.
+	heading = style{role: listRole, bold: true}
+	track   = style{role: trackRole}
 )
 
-func colored(color int) style { return style{color: color} }
+func colored(r role) style { return style{role: r} }
+
+// look is how the screen is painted.
+type look struct {
+	theme      *theme // nil has no colours, only bold and dim
+	background bool
+	indexed    bool // the terminal has 256 colours
+}
+
+// codes are the SGR codes of a style, or "" for none.
+func (k look) codes(s style) string {
+	var codes []string
+	if s.bold {
+		codes = append(codes, "1")
+	}
+	// Without colours of its own, what is not prominent is dim.
+	dim := s.faded || s.away || s.role == faintRole || s.role == trackRole
+	switch {
+	case k.theme == nil:
+		if dim {
+			codes = append(codes, "2")
+		}
+	case k.theme.code != nil:
+		code := k.theme.code[s.role]
+		if dim && code != "2" {
+			codes = append(codes, "2")
+		}
+		if code != "" {
+			codes = append(codes, code)
+		}
+	default:
+		color := k.theme.colors[s.role]
+		if s.faded || s.away {
+			part := fade
+			switch {
+			case s.away && k.indexed:
+				part = awayIndexed
+			case s.away:
+				part = away
+			case k.indexed:
+				part = fadeIndexed
+			}
+			color = mix(color, k.theme.back, part)
+		}
+		codes = append(codes, k.colorCode("38", color))
+		if k.background {
+			codes = append(codes, k.colorCode("48", k.theme.back))
+		}
+	}
+	return strings.Join(codes, ";")
+}
+
+// colorCode sets the foreground, with base 38, or the background, with 48.
+func (k look) colorCode(base string, c rgb) string {
+	if k.indexed {
+		return base + ";5;" + strconv.Itoa(indexed(c))
+	}
+	return base + ";2;" + strconv.Itoa(int(c[0])) + ";" + strconv.Itoa(int(c[1])) + ";" + strconv.Itoa(int(c[2]))
+}
 
 type span struct {
 	text  string
@@ -109,26 +171,34 @@ func (l line) pad(w int) line {
 	return l.space(w - l.width())
 }
 
-// render gives the text to print. Without colors, bold and dim stay.
-func (l line) render(colors bool) string {
+// render gives the text to print. Without colors, bold and dim stay, and the
+// empty part of a bar has another square: dim alone is not enough there.
+func (l line) render(k look) string {
 	var out strings.Builder
-	for _, s := range l {
-		var codes []string
-		if s.style.bold {
-			codes = append(codes, "1")
+	current := ""
+	set := func(codes string) {
+		if codes == current {
+			return
 		}
-		if s.style.dim {
-			codes = append(codes, "2")
+		if current != "" {
+			out.WriteString("\x1b[m")
 		}
-		if s.style.color != 0 && colors {
-			codes = append(codes, strconv.Itoa(s.style.color))
+		if codes != "" {
+			out.WriteString("\x1b[" + codes + "m")
 		}
-		if codes == nil {
-			out.WriteString(s.text)
-			continue
-		}
-		out.WriteString("\x1b[" + strings.Join(codes, ";") + "m" + s.text + "\x1b[m")
+		current = codes
 	}
+	for _, s := range l {
+		text := s.text
+		if s.style.role == trackRole && k.theme == nil {
+			text = strings.ReplaceAll(text, "■", "□")
+		}
+		if text != "" {
+			set(k.codes(s.style))
+			out.WriteString(text)
+		}
+	}
+	set("")
 	return out.String()
 }
 
@@ -167,33 +237,50 @@ func padLeft(s string, w int) string { return strings.Repeat(" ", max(w-width(s)
 
 func padRight(s string, w int) string { return s + strings.Repeat(" ", max(w-width(s), 0)) }
 
+// join puts two blocks of as many lines side by side.
+func join(left, right []line) []line {
+	for i := range left {
+		left[i] = left[i].join(right[i])
+	}
+	return left
+}
+
+// fill makes the body of a box h lines high.
+func fill(body []line, h int) []line {
+	for len(body) < h {
+		body = append(body, nil)
+	}
+	return body
+}
+
 // cut shortens a text to at most w columns.
 func cut(s string, w int) string { return ansi.Truncate(clean(s), w, "…") }
 
-// box frames the body, with a title on the left of the top edge and a note on
-// the right. above and below say that there are more lines there.
-func box(title, note line, body []line, w int, above, below bool) []line {
+// box frames the body in the colour of its zone, with a title on the left of
+// the top edge and a note on the right. above and below say that there are more
+// lines there.
+func box(title, note line, body []line, w int, zone role, above, below bool) []line {
 	if above && note == nil {
 		note = textLine("↑ more", faint)
 	}
+	edge := colored(zone)
 	// The edge around a title and a note, with one dash between them.
 	const around = 9
-	top := textLine("╭─ ", faint)
+	top := textLine("╭─┐", edge)
 	if note != nil && title.width()+note.width()+around <= w {
 		dashes := w - title.width() - note.width() - around + 1
-		top = top.join(title).space(1).add(strings.Repeat("─", dashes), faint).space(1).join(note).space(1).add("─╮", faint)
+		top = top.join(title).add("┌"+strings.Repeat("─", dashes)+"┐", edge).join(note).add("┌─╮", edge)
 	} else {
-		title = title.fit(w - 5)
-		top = top.join(title).space(1).add(strings.Repeat("─", w-title.width()-5), faint).add("╮", faint)
+		title = title.fit(w - 6)
+		top = top.join(title).add("┌"+strings.Repeat("─", w-title.width()-6)+"─╮", edge)
 	}
 	lines := []line{top}
 	for _, l := range body {
-		framed := textLine("│ ", faint).join(l.pad(w - 4))
-		lines = append(lines, framed.space(1).add("│", faint))
+		framed := textLine("│ ", edge).join(l.pad(w - 4))
+		lines = append(lines, framed.add(" │", edge))
 	}
-	bottom := textLine("╰", faint)
 	if below {
-		return append(lines, bottom.add(strings.Repeat("─", w-11), faint).add(" ↓ more ─╯", faint))
+		return append(lines, textLine("╰"+strings.Repeat("─", w-11), edge).add(" ↓ more ", faint).add("─╯", edge))
 	}
-	return append(lines, bottom.add(strings.Repeat("─", w-2)+"╯", faint))
+	return append(lines, textLine("╰"+strings.Repeat("─", w-2)+"╯", edge))
 }

@@ -137,11 +137,12 @@ func Open(ctx context.Context, path string) (*Store, error) {
 
 	// As a URI, so that "?", "#" and "%" in the path stay part of the path. A
 	// transaction takes the write lock when it begins: taking it later can
-	// fail at once instead of waiting.
+	// fail at once instead of waiting. What a query sorts or groups stays in
+	// memory: with a month of samples, temporary files take twice as long.
 	dsn := url.URL{
 		Scheme:   "file",
 		Path:     path,
-		RawQuery: fmt.Sprintf("_pragma=busy_timeout(%d)&_txlock=immediate", busyTimeout.Milliseconds()),
+		RawQuery: fmt.Sprintf("_pragma=busy_timeout(%d)&_pragma=temp_store(memory)&_txlock=immediate", busyTimeout.Milliseconds()),
 	}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {

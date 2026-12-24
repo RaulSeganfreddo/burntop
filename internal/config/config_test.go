@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -56,7 +57,7 @@ func TestNoFile(t *testing.T) {
 		{ID: "nanogpt", Name: "NanoGPT", Enabled: true, Mode: "auto", Keys: []Key{{Env: "NANOGPT_API_KEY"}}},
 		{ID: "deepseek", Name: "DeepSeek", Enabled: true, Mode: "auto", Keys: []Key{{Env: "DEEPSEEK_API_KEY"}}},
 		{ID: "mistral", Name: "Mistral", Enabled: true, Mode: "auto", Keys: []Key{{Env: "MISTRAL_API_KEY"}}},
-	}}
+	}, Dashboard: Dashboard{Theme: "ayu", Background: true}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
@@ -92,7 +93,7 @@ key_env = "MADEUP_CHAT"
 		}},
 		{ID: "deepseek", Name: "DeepSeek", Mode: "auto"},
 		{ID: "mistral", Name: "Mistral", Mode: "both", Keys: []Key{{Command: []string{"/usr/bin/madeup-manager", "show", "mistral"}}}},
-	}}
+	}, Dashboard: Dashboard{Theme: "ayu", Background: true}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
@@ -346,6 +347,51 @@ func TestUsageCommandIsOnUnlessTurnedOff(t *testing.T) {
 		}
 		if p := cfg.Providers[0]; !p.Enabled || p.NoUsageCommand != off {
 			t.Errorf("%q: got %+v", content, p)
+		}
+	}
+}
+
+func TestTheDashboard(t *testing.T) {
+	standard := Dashboard{Theme: "ayu", Background: true}
+	for content, want := range map[string]Dashboard{
+		"":                       standard,
+		"[providers.deepseek]\n": standard,
+		"[dashboard]\n":          standard,
+		"[dashboard]\ntheme = \"nord\"\nbackground = false\n":       {Theme: "nord"},
+		"[providers.deepseek]\n[dashboard]\ntheme = \"terminal\"\n": {Theme: "terminal", Background: true},
+	} {
+		cfg, err := load(t, content)
+		if err != nil || cfg.Dashboard != want {
+			t.Errorf("%q: %+v, %v", content, cfg.Dashboard, err)
+		}
+	}
+	// A file that only says how the dashboard looks turns no provider off.
+	cfg, err := load(t, "[dashboard]\ntheme = \"nord\"\n")
+	want := defaults()
+	want.Dashboard.Theme = "nord"
+	if err != nil || !reflect.DeepEqual(cfg, want) {
+		t.Errorf("%+v, %v", cfg, err)
+	}
+
+	// An empty list of providers turns them all off, with or without a theme.
+	for _, content := range []string{"[providers]\n", "[providers]\n[dashboard]\ntheme = \"nord\"\n", "providers = {}\n[dashboard]\n"} {
+		cfg, err := load(t, content)
+		if err != nil || cfg.Default || slices.ContainsFunc(cfg.Providers, func(p Provider) bool { return p.Enabled }) {
+			t.Errorf("%q: %+v, %v", content, cfg, err)
+		}
+	}
+
+	const themes = "dashboard: theme must be ayu, catppuccin, dracula, gruvbox, monokai, nord, tokyo-night or terminal"
+	for content, want := range map[string]string{
+		"[dashboard]\ntheme = \"made-up\"\n": themes,
+		"[dashboard]\ntheme = \"\"\n":        themes,
+		"[dashboard]\ntheme = \"Ayu\"\n":     themes,
+		"[dashboard]\nmadeup = 1\n":          "line 2: unknown setting",
+		"[dashboard]\nbackground = \"no\"\n": "line 2: syntax error, repeated setting or value of the wrong type",
+		"[Dashboard]\n":                      "unknown setting: setting names are lower case",
+	} {
+		if _, err := load(t, content); err == nil || err.Error() != want {
+			t.Errorf("%q: %v, want %q", content, err, want)
 		}
 	}
 }
