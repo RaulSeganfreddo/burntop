@@ -13,10 +13,12 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strings"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/RaulSeganfreddo/burntop/internal/config"
 )
 
 const (
@@ -37,9 +39,19 @@ type result struct {
 	lines []string
 }
 
-// Run tries every source whose key is set and writes the report to w. It
-// returns false if a source that was tried did not answer with HTTP 200 and JSON.
-func Run(ctx context.Context, w io.Writer, opts Options) bool {
+// keyRun is what happened with one key of a provider.
+type keyRun struct {
+	label   string
+	key     string
+	err     error    // why there is no key
+	results []result // one per source, if there is a key
+}
+
+// Run tries every source of the providers that are on, once for each of their
+// keys, and writes the report to w. It returns false if a key named in the
+// configuration could not be read, or if a source that was tried did not
+// answer with HTTP 200 and JSON.
+func Run(ctx context.Context, w io.Writer, cfg config.Config, opts Options) bool {
 	if opts.Getenv == nil {
 		opts.Getenv = os.Getenv
 	}
@@ -55,52 +67,91 @@ func Run(ctx context.Context, w io.Writer, opts Options) bool {
 	}
 
 	fmt.Fprintln(w, "Status, field names and types only. Keys and values are never shown.")
-	fmt.Fprintln(w, "Before sharing this report, check the names marked \"not documented\".")
+	fmt.Fprintln(w, "Before sharing this report, check the key labels, the variable names\nand the fields marked \"not documented\".")
 
+	// One key at a time, so that a locked keyring asks for its password once.
 	list := providers(opts.Now())
-	problems := make([]string, len(list))
-	results := make([][]result, len(list))
+	runs := make([][]keyRun, len(list))
+	for i, p := range list {
+		for _, k := range keysOf(cfg, p.id) {
+			key, err := k.Get(ctx, opts.Getenv)
+			runs[i] = append(runs[i], keyRun{label: k.Label, key: key, err: err})
+		}
+	}
+
 	var wg sync.WaitGroup
 	for i, p := range list {
-		key := strings.TrimSpace(opts.Getenv(p.keyEnv))
-		if problems[i] = keyProblem(key); problems[i] != "" {
-			continue
-		}
-		results[i] = make([]result, len(p.sources))
-		for j, src := range p.sources {
-			wg.Go(func() { results[i][j] = try(ctx, client, src, key) })
+		for n := range runs[i] {
+			run := &runs[i][n]
+			if run.err != nil {
+				continue
+			}
+			run.results = make([]result, len(p.sources))
+			for j, src := range p.sources {
+				wg.Go(func() { run.results[j] = try(ctx, client, src, run.key) })
+			}
 		}
 	}
 	wg.Wait()
 
 	ok := true
 	for i, p := range list {
-		fmt.Fprintf(w, "\n%s\n", p.name)
-		if problems[i] != "" {
-			fmt.Fprintf(w, "  skipped: %s %s\n", p.keyEnv, problems[i])
+		if len(runs[i]) == 0 {
+			fmt.Fprintf(w, "\n%s\n  skipped: not turned on in the configuration\n", p.name)
 			continue
 		}
-		for j, src := range p.sources {
-			fmt.Fprintf(w, "  %s: %s %s\n", src.name, src.method, src.url)
-			for _, line := range results[i][j].lines {
-				fmt.Fprintf(w, "    %s\n", line)
+		for n, run := range runs[i] {
+			heading := p.name
+			if run.label != "" {
+				heading += fmt.Sprintf(", key %q", run.label)
 			}
-			ok = ok && results[i][j].ok
+			fmt.Fprintf(w, "\n%s\n", heading)
+			if run.err != nil {
+				fmt.Fprintf(w, "  skipped: %v\n", run.err)
+				// Without a file nobody asked for this provider, so having
+				// no key for it is fine.
+				ok = ok && cfg.Default && errors.Is(run.err, config.ErrNotSet)
+				continue
+			}
+			for j, src := range p.sources {
+				fmt.Fprintf(w, "  %s: %s %s\n", src.name, src.method, src.url)
+				res := run.results[j]
+				lines := res.lines
+				if label, found := sameAnswer(runs[i][:n], j, res); found {
+					lines = []string{lines[0], fmt.Sprintf("same fields as with key %q", label)}
+				}
+				for _, line := range lines {
+					fmt.Fprintf(w, "    %s\n", line)
+				}
+				ok = ok && res.ok
+			}
 		}
 	}
 	return ok
 }
 
-func keyProblem(key string) string {
-	if key == "" {
-		return "is not set"
-	}
-	for _, c := range []byte(key) {
-		if c <= ' ' || c >= 0x7f {
-			return "contains characters that cannot be part of a key"
+// keysOf returns the keys of a provider, or nothing if it is off.
+func keysOf(cfg config.Config, id string) []config.Key {
+	for _, p := range cfg.Providers {
+		if p.ID == id && p.Enabled {
+			return p.Keys
 		}
 	}
-	return ""
+	return nil
+}
+
+// sameAnswer looks for an earlier key that got the same successful answer from
+// source j, and returns its label.
+func sameAnswer(earlier []keyRun, j int, res result) (string, bool) {
+	if !res.ok {
+		return "", false
+	}
+	for _, run := range earlier {
+		if run.results != nil && run.results[j].ok && slices.Equal(run.results[j].lines, res.lines) {
+			return run.label, true
+		}
+	}
+	return "", false
 }
 
 func try(ctx context.Context, client *http.Client, src source, key string) result {

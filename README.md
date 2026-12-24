@@ -22,9 +22,46 @@ go build -o burntop .
 ./burntop doctor
 ```
 
-`doctor` reads the keys from `NANOGPT_API_KEY`, `DEEPSEEK_API_KEY` and `MISTRAL_API_KEY`, and skips the providers whose key is not set. It reports the HTTP status, field names and types, never keys or values. Its requests do not use any model.
+Without a configuration file, `doctor` reads the keys from `NANOGPT_API_KEY`, `DEEPSEEK_API_KEY` and `MISTRAL_API_KEY`, and skips the providers whose key is not set. It reports the HTTP status, field names and types, never keys or values. Its requests do not use any model.
 
-Avoid exporting the keys for your whole session: every program you start could read them, and some, such as Mistral's Vibe CLI, would use them instead of their own.
+## Configuration
+
+burntop reads `~/.config/burntop/config.toml`, or `$XDG_CONFIG_HOME/burntop/config.toml` if that variable is set. Only the providers listed there are used. The file says where to find each key and never contains the key itself:
+
+```toml
+[providers.deepseek]
+key_command = ["secret-tool", "lookup", "service", "burntop", "key", "deepseek"]
+
+[providers.mistral]
+key_env = "MISTRAL_API_KEY"
+
+# NanoGPT reports spend per key, so you can list several keys of one account.
+[[providers.nanogpt.keys]]
+label = "coding"
+key_command = ["pass", "show", "nanogpt/coding"]
+
+[[providers.nanogpt.keys]]
+label = "chat"
+key_command = ["pass", "show", "nanogpt/chat"]
+```
+
+- `key_command` is a program that prints only the key, such as the command of your password manager. It is written as a list of arguments and runs without a shell, so `~`, `$VARIABLES` and pipes do not work. It has 30 seconds to answer.
+- `key_env` is the name of an environment variable, in capital letters.
+- `label` is a name of your choice, up to 24 characters. Every key in a list needs one.
+- A provider listed without a key uses its default variable, the one named above.
+- `enabled = false` turns a provider off without deleting its settings.
+
+The file can start programs, so burntop refuses it if it belongs to a user other than you or root, or if others have permission to write to it. After creating it, run `chmod 600` on it.
+
+With a configuration file, `doctor` exits with an error if it cannot get one of the keys, but it still tries the others.
+
+To store a key in the system keyring (KWallet or GNOME Keyring), run this and paste the key when asked:
+
+```sh
+secret-tool store --label="burntop: DeepSeek" service burntop key deepseek
+```
+
+Prefer `key_command` to variables exported for your whole session: every program you start could read them, and some, such as Mistral's Vibe CLI, would use them instead of their own key.
 
 ## Privacy
 

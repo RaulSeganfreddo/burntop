@@ -10,12 +10,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/RaulSeganfreddo/burntop/internal/config"
 )
 
 // All keys and values below are made up.
@@ -59,20 +63,24 @@ func goodReplies() map[string]reply {
 type fakeInternet struct {
 	server  *url.URL
 	mu      sync.Mutex
-	headers map[string]http.Header
+	headers map[string][]http.Header
 	queries map[string]url.Values
 }
 
 func newFakeInternet(t *testing.T, replies map[string]reply) *fakeInternet {
 	t.Helper()
-	f := &fakeInternet{headers: map[string]http.Header{}, queries: map[string]url.Values{}}
+	f := &fakeInternet{headers: map[string][]http.Header{}, queries: map[string]url.Values{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Method + " " + r.Host + r.URL.Path
 		f.mu.Lock()
-		f.headers[id] = r.Header.Clone()
+		f.headers[id] = append(f.headers[id], r.Header.Clone())
 		f.queries[id] = r.URL.Query()
 		f.mu.Unlock()
 		answer, ok := replies[id]
+		// A test can give one key its own answer.
+		if own, found := replies[id+" "+r.Header.Get("Authorization")+r.Header.Get("X-Api-Key")]; found {
+			answer, ok = own, true
+		}
 		if !ok {
 			t.Errorf("unexpected request: %s", id)
 			answer.status = 404
@@ -95,10 +103,34 @@ func (f *fakeInternet) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-func runDoctor(t *testing.T, transport http.RoundTripper, keys map[string]string) (string, bool) {
+// defaultConfig is the configuration without a file.
+func defaultConfig(t *testing.T) config.Config {
+	t.Helper()
+	cfg, err := config.Load(t.TempDir() + "/config.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// fileConfig is the configuration from a file with this content.
+func fileConfig(t *testing.T, content string) config.Config {
+	t.Helper()
+	path := t.TempDir() + "/config.toml"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func runDoctor(t *testing.T, cfg config.Config, transport http.RoundTripper, keys map[string]string) (string, bool) {
 	t.Helper()
 	var out strings.Builder
-	ok := Run(t.Context(), &out, Options{
+	ok := Run(t.Context(), &out, cfg, Options{
 		Transport: transport,
 		Getenv:    func(name string) string { return keys[name] },
 		// Already the next day in UTC.
@@ -106,8 +138,8 @@ func runDoctor(t *testing.T, transport http.RoundTripper, keys map[string]string
 			return time.Date(2026, 1, 7, 23, 30, 0, 0, time.FixedZone("", -3600))
 		},
 	})
-	for _, key := range testKeys {
-		if strings.Contains(out.String(), key) {
+	for _, key := range keys {
+		if key = strings.TrimSpace(key); key != "" && strings.Contains(out.String(), key) {
 			t.Errorf("the report contains a key:\n%s", out.String())
 		}
 	}
@@ -127,7 +159,7 @@ func wantContains(t *testing.T, out string, wants ...string) {
 
 func TestReportsFieldsAndTypesWithoutValues(t *testing.T) {
 	net := newFakeInternet(t, goodReplies())
-	out, ok := runDoctor(t, net, testKeys)
+	out, ok := runDoctor(t, defaultConfig(t), net, testKeys)
 	if !ok {
 		t.Errorf("every source answered, but the outcome is a failure:\n%s", out)
 	}
@@ -155,9 +187,19 @@ func TestReportsFieldsAndTypesWithoutValues(t *testing.T) {
 	}
 }
 
+// sent returns the values of a header in the requests to id, sorted.
+func sent(f *fakeInternet, id, header string) []string {
+	var values []string
+	for _, h := range f.headers[id] {
+		values = append(values, h.Get(header))
+	}
+	slices.Sort(values)
+	return values
+}
+
 func TestSendsEachKeyOnlyToItsProvider(t *testing.T) {
 	net := newFakeInternet(t, goodReplies())
-	runDoctor(t, net, testKeys)
+	runDoctor(t, defaultConfig(t), net, testKeys)
 
 	want := map[string][2]string{
 		balanceURL:      {"X-Api-Key", "test-nanogpt-key"},
@@ -168,7 +210,7 @@ func TestSendsEachKeyOnlyToItsProvider(t *testing.T) {
 		budgetURL:       {"Authorization", "Bearer test-mistral-key"},
 	}
 	for id, header := range want {
-		if got := net.headers[id].Get(header[0]); got != header[1] {
+		if got := sent(net, id, header[0]); !slices.Equal(got, header[1:]) {
 			t.Errorf("%s: %s = %q, want %q", id, header[0], got, header[1])
 		}
 	}
@@ -180,22 +222,184 @@ func TestSendsEachKeyOnlyToItsProvider(t *testing.T) {
 	}
 }
 
-func TestSkipsProvidersWithoutAUsableKey(t *testing.T) {
+func TestSkipsProvidersWithoutAKey(t *testing.T) {
 	net := newFakeInternet(t, goodReplies())
-	out, ok := runDoctor(t, net, map[string]string{
+	out, ok := runDoctor(t, defaultConfig(t), net, map[string]string{
 		"DEEPSEEK_API_KEY": " test-deepseek-key\n",
-		"MISTRAL_API_KEY":  "test-mistral-key\nsecond line",
 	})
 	if !ok {
-		t.Error("a missing key is not a failure")
+		t.Errorf("a missing key is not a failure without a configuration file:\n%s", out)
 	}
 	wantContains(t, out,
 		"skipped: NANOGPT_API_KEY is not set",
-		"skipped: MISTRAL_API_KEY contains characters that cannot be part of a key",
+		"skipped: MISTRAL_API_KEY is not set",
 	)
 	if len(net.headers) != 1 {
 		t.Errorf("got %d requests, want only the DeepSeek one", len(net.headers))
 	}
+}
+
+func TestUnusableKeyIsAFailure(t *testing.T) {
+	net := newFakeInternet(t, goodReplies())
+	out, ok := runDoctor(t, defaultConfig(t), net, map[string]string{
+		"DEEPSEEK_API_KEY": "test-deepseek-key",
+		"MISTRAL_API_KEY":  "test-mistral-key\nsecond line",
+	})
+	if ok {
+		t.Error("a key that cannot be used reported as a success")
+	}
+	wantContains(t, out, "skipped: MISTRAL_API_KEY contains characters that cannot be part of a key")
+	if len(net.headers) != 1 {
+		t.Errorf("got %d requests, want only the DeepSeek one", len(net.headers))
+	}
+}
+
+func TestProvidersThatAreOffAreNotTried(t *testing.T) {
+	net := newFakeInternet(t, goodReplies())
+	cfg := fileConfig(t, `
+[providers.deepseek]
+[providers.mistral]
+enabled = false
+`)
+	out, ok := runDoctor(t, cfg, net, testKeys)
+	if !ok {
+		t.Errorf("a provider that is off is not a failure:\n%s", out)
+	}
+	wantContains(t, out,
+		"NanoGPT skipped: not turned on in the configuration",
+		"Mistral skipped: not turned on in the configuration",
+		"DeepSeek balance:",
+	)
+	if len(net.headers) != 1 {
+		t.Errorf("got %d requests, want only the DeepSeek one", len(net.headers))
+	}
+}
+
+func TestAVariableNamedInTheFileMustBeSet(t *testing.T) {
+	cfg := fileConfig(t, `
+[providers.deepseek]
+key_env = "MADEUP_DEEPSEEK"
+[providers.mistral]
+`)
+	out, ok := runDoctor(t, cfg, newFakeInternet(t, goodReplies()), testKeys)
+	if ok {
+		t.Error("an unset variable named in the file reported as a success")
+	}
+	wantContains(t, out,
+		"DeepSeek skipped: MADEUP_DEEPSEEK is not set",
+		"plan_name string (a documented value)",
+	)
+}
+
+const twoKeys = `
+[providers.nanogpt]
+[[providers.nanogpt.keys]]
+label = "coding"
+key_env = "MADEUP_CODING"
+[[providers.nanogpt.keys]]
+label = "chat"
+key_env = "MADEUP_CHAT"
+`
+
+var twoKeyValues = map[string]string{
+	"MADEUP_CODING": "test-coding-key",
+	"MADEUP_CHAT":   "test-chat-key",
+}
+
+func TestTriesEveryLabelledKey(t *testing.T) {
+	net := newFakeInternet(t, goodReplies())
+	out, ok := runDoctor(t, fileConfig(t, twoKeys), net, twoKeyValues)
+	if !ok {
+		t.Errorf("every source answered, but the outcome is a failure:\n%s", out)
+	}
+	for _, id := range []string{usageURL, nanoSubURL} {
+		want := []string{"Bearer test-chat-key", "Bearer test-coding-key"}
+		if got := sent(net, id, "Authorization"); !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, want %q", id, got, want)
+		}
+	}
+	want := []string{"test-chat-key", "test-coding-key"}
+	if got := sent(net, balanceURL, "X-Api-Key"); !slices.Equal(got, want) {
+		t.Errorf("%s: got %q, want %q", balanceURL, got, want)
+	}
+
+	first, second, found := strings.Cut(out, `NanoGPT, key "chat"`)
+	if !found || !strings.Contains(first, `NanoGPT, key "coding"`) {
+		t.Fatalf("missing the key headings:\n%s", out)
+	}
+	wantContains(t, first, "usd_balance string (decimal)", "byDayModel[].date string (date)")
+	wantContains(t, second, `HTTP 200 OK same fields as with key "coding"`)
+	if strings.Contains(second, "usd_balance") || strings.Contains(second, "byDayModel") {
+		t.Errorf("the same fields are listed twice:\n%s", out)
+	}
+}
+
+func TestKeyCommands(t *testing.T) {
+	// A command fails if another one is running: they must take turns.
+	lock := filepath.Join(t.TempDir(), "lock")
+	script := `mkdir "$1" && sleep 0.05 && rmdir "$1" && echo "$2"`
+	command := func(key string) []string { return []string{"sh", "-c", script, "sh", lock, key} }
+	cfg := config.Config{Providers: []config.Provider{
+		{ID: "nanogpt", Enabled: true, Keys: []config.Key{
+			{Label: "coding", Command: command("test-coding-key")},
+			{Label: "broken", Command: []string{"sh", "-c", "echo madeup-secret; echo madeup-secret >&2; exit 3"}},
+			{Label: "chat", Command: command("test-chat-key")},
+		}},
+		{ID: "deepseek", Enabled: true, Keys: []config.Key{{Command: command("test-deepseek-key")}}},
+	}}
+	net := newFakeInternet(t, goodReplies())
+	out, ok := runDoctor(t, cfg, net, nil)
+	if ok {
+		t.Error("a failing key command reported as a success")
+	}
+	wantContains(t, out,
+		`NanoGPT, key "broken" skipped: the key command failed: exit status 3`,
+		`NanoGPT, key "chat" balance:`,
+	)
+	if strings.Contains(out, "madeup-secret") {
+		t.Errorf("the report shows the command or its output:\n%s", out)
+	}
+	want := []string{"Bearer test-chat-key", "Bearer test-coding-key"}
+	if got := sent(net, usageURL, "Authorization"); !slices.Equal(got, want) {
+		t.Errorf("%s: got %q, want %q", usageURL, got, want)
+	}
+	if got := sent(net, deepSeekURL, "Authorization"); !slices.Equal(got, []string{"Bearer test-deepseek-key"}) {
+		t.Errorf("%s: got %q", deepSeekURL, got)
+	}
+}
+
+func TestOneFailingKeyDoesNotHideTheOther(t *testing.T) {
+	t.Run("rejected by the server", func(t *testing.T) {
+		replies := goodReplies()
+		replies[usageURL+" Bearer test-coding-key"] = reply{status: 401, body: `{}`}
+		replies[nanoSubURL+" Bearer test-chat-key"] = reply{status: 200, body: `{"active":true}`}
+		out, ok := runDoctor(t, fileConfig(t, twoKeys), newFakeInternet(t, replies), twoKeyValues)
+		if ok {
+			t.Error("a rejected key reported as a success")
+		}
+		_, second, _ := strings.Cut(out, `NanoGPT, key "chat"`)
+		// The usage fields have no earlier successful answer to refer to,
+		// and the subscription ones differ.
+		wantContains(t, second, "byDayModel[].date string (date)", "active boolean",
+			`same fields as with key "coding"`)
+	})
+	t.Run("not available", func(t *testing.T) {
+		net := newFakeInternet(t, goodReplies())
+		out, ok := runDoctor(t, fileConfig(t, twoKeys), net, map[string]string{
+			"MADEUP_CHAT": "test-chat-key",
+		})
+		if ok {
+			t.Error("a key that is missing reported as a success")
+		}
+		wantContains(t, out,
+			`NanoGPT, key "coding" skipped: MADEUP_CODING is not set`,
+			`NanoGPT, key "chat" balance:`,
+			"usd_balance string (decimal)",
+		)
+		if strings.Contains(out, "same fields") {
+			t.Errorf("fields compared with a key that was not tried:\n%s", out)
+		}
+	})
 }
 
 func TestFailureDoesNotHideOtherSources(t *testing.T) {
@@ -203,7 +407,7 @@ func TestFailureDoesNotHideOtherSources(t *testing.T) {
 	replies[budgetURL] = reply{status: 403, body: `{"detail":"no access for test-mistral-key"}`}
 	replies[usageURL] = reply{status: 503, body: "<html><body>secret page</body></html>"}
 	replies[balanceURL] = reply{status: 200}
-	out, ok := runDoctor(t, newFakeInternet(t, replies), testKeys)
+	out, ok := runDoctor(t, defaultConfig(t), newFakeInternet(t, replies), testKeys)
 	if ok {
 		t.Error("failed sources reported as a success")
 	}
@@ -225,7 +429,7 @@ func TestDoesNotFollowRedirects(t *testing.T) {
 	replies := goodReplies()
 	replies[balanceURL] = reply{status: 307, location: "https://elsewhere.example/steal"}
 	// A request to elsewhere.example would fail the test as unexpected.
-	out, ok := runDoctor(t, newFakeInternet(t, replies), testKeys)
+	out, ok := runDoctor(t, defaultConfig(t), newFakeInternet(t, replies), testKeys)
 	if ok {
 		t.Error("a redirect reported as a success")
 	}
@@ -246,7 +450,7 @@ func TestTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 	defer cancel()
 	var out strings.Builder
-	ok := Run(ctx, &out, Options{
+	ok := Run(ctx, &out, defaultConfig(t), Options{
 		Transport: blockedTransport{},
 		Getenv:    func(name string) string { return testKeys[name] },
 	})

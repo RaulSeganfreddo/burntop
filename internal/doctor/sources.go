@@ -6,10 +6,10 @@ import (
 	"time"
 )
 
-// provider is a service whose sources share one API key.
+// provider is a service whose sources take the same API key.
 type provider struct {
+	id      string // as in the configuration
 	name    string
-	keyEnv  string
 	sources []source
 }
 
@@ -62,8 +62,8 @@ func nanoGPT(now time.Time) provider {
 	quota := []string{"used", "remaining", "percentUsed", "resetAt", "degraded?"}
 
 	return provider{
-		name:   "NanoGPT",
-		keyEnv: "NANOGPT_API_KEY",
+		id:   "nanogpt",
+		name: "NanoGPT",
 		sources: []source{
 			{
 				name:   "balance",
@@ -126,8 +126,8 @@ func nanoGPT(now time.Time) provider {
 
 func deepSeek() provider {
 	return provider{
-		name:   "DeepSeek",
-		keyEnv: "DEEPSEEK_API_KEY",
+		id:   "deepseek",
+		name: "DeepSeek",
 		sources: []source{{
 			name:   "balance",
 			method: http.MethodGet,
@@ -151,8 +151,8 @@ func mistral() provider {
 	windowNames := []string{"month", "seat_month", "week", "5h"}
 
 	return provider{
-		name:   "Mistral",
-		keyEnv: "MISTRAL_API_KEY",
+		id:   "mistral",
+		name: "Mistral",
 		sources: []source{
 			{
 				name:   "subscription",
