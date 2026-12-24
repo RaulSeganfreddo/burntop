@@ -19,7 +19,7 @@
 
 **Models.** What each model and key spent in the period, with requests and tokens. It is about the selected provider, or else the first that reports it. Without one, the box is not there.
 
-**Details.** The selected provider in full. If there is no room beside the list, `enter` opens them on a page of their own.
+**Details.** The selected provider in full. If there is no room beside the list, `enter` opens them on a page of their own. With a single provider and enough room, they take the place of the list.
 
 ## Keys
 

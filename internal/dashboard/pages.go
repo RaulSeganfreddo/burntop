@@ -3,15 +3,18 @@ package dashboard
 // The details of one provider and the help.
 
 import (
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/RaulSeganfreddo/burntop/internal/provider"
 	"github.com/RaulSeganfreddo/burntop/internal/status"
+	"github.com/RaulSeganfreddo/burntop/internal/store"
 )
 
-// details is everything known about one provider, in w columns.
-func details(p status.Provider, w int, now time.Time) []line {
+// details is everything known about one provider, in w columns, with bars of up
+// to longest cells.
+func details(p status.Provider, w, longest int, now time.Time) []line {
 	// The age of the balance, or else of the subscription and its quotas.
 	var read time.Time
 	var balances []string
@@ -60,7 +63,7 @@ func details(p status.Provider, w int, now time.Time) []line {
 
 	if len(p.Quotas) > 0 {
 		section()
-		lines = append(lines, quotaLines(p, w, now)...)
+		lines = append(lines, quotaLines(p, w, longest, now)...)
 	}
 	estimated, partial := false, false
 	for _, s := range p.Spend {
@@ -94,7 +97,38 @@ func details(p status.Provider, w int, now time.Time) []line {
 	return lines
 }
 
-func quotaLines(p status.Provider, w int, now time.Time) []line {
+// unknowns is what the list shows as unknown and the details leave out.
+func unknowns(p status.Provider) []line {
+	var lines []line
+	add := func(text string) { lines = append(lines, textLine(text, plain)) }
+	all := currencies(p)
+	for _, currency := range all {
+		of := ""
+		if len(all) > 1 {
+			of = " " + currency
+		}
+		if !slices.ContainsFunc(p.Balances, func(b store.Balance) bool { return b.Currency == currency }) {
+			add("balance" + of + " " + status.Unknown)
+		}
+		if !slices.ContainsFunc(p.Spend, func(s status.Spend) bool { return s.Currency == currency }) {
+			add("spend" + of + " " + status.Unknown)
+		}
+	}
+	if len(all) > 0 || len(p.Quotas) > 0 || len(p.Reads) == 0 {
+		return lines
+	}
+	switch {
+	case p.Subscription != nil && p.Subscription.State == provider.SubInactive:
+		add("no subscription")
+	case p.Subscription != nil && p.Subscription.State == provider.SubActive:
+		add("quota " + status.Unknown)
+	default:
+		add(status.Unknown)
+	}
+	return lines
+}
+
+func quotaLines(p status.Provider, w, longest int, now time.Time) []line {
 	window, percent, reset := 0, 0, 0
 	for _, q := range p.Quotas {
 		window = max(window, width(clean(q.Window)))
@@ -102,7 +136,7 @@ func quotaLines(p status.Provider, w int, now time.Time) []line {
 		reset = max(reset, width(status.Reset(q.ResetsAt, now)))
 	}
 	// Window, percentage, reset and the longest age, with the spaces.
-	cells := min(w-window-percent-reset-len("23h 59m ago")-8, maxBar)
+	cells := min(w-window-percent-reset-len("23h 59m ago")-8, longest)
 
 	var lines []line
 	for _, q := range p.Quotas {

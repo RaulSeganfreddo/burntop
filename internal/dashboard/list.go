@@ -19,7 +19,8 @@ const (
 	maxName, maxWindow = 20, 10
 
 	minBar = 5
-	// The longest bar in the details: the list uses the whole window.
+	// The longest bar in the details of one of several providers, or on their
+	// page: elsewhere the bars use the whole window.
 	maxBar = 40
 	// How many days the small chart of a row shows, if not all of ChartDays,
 	// and the shortest chart of the spend.

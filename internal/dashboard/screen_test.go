@@ -741,10 +741,13 @@ func TestNoSizeOverflows(t *testing.T) {
 	since(&late[2].Spend[0], 3)
 	late[1].Spend = []status.Spend{{Currency: "USD"}}
 	check := func(w, h int) {
-		m := shown(w, h, late)
-		for _, keys := range [][]string{{"j", "j"}, {"3"}, {"enter"}} {
-			press(m, keys...)
-			screenText(t, m)
+		// All of them, and a single one.
+		for _, providers := range [][]status.Provider{late, late[1:2]} {
+			m := shown(w, h, providers)
+			for _, keys := range [][]string{{"j", "j"}, {"3"}, {"enter"}} {
+				press(m, keys...)
+				screenText(t, m)
+			}
 		}
 	}
 	// Every width at a few heights, and every height at a few widths.
@@ -818,6 +821,125 @@ func TestTheDetailsBesideTheList(t *testing.T) {
 	contains(t, screenText(t, m), "$8.25")
 	press(m, "esc")
 	contains(t, screenText(t, m), "╮╭─┐NanoGPT┌")
+}
+
+func TestASingleProvider(t *testing.T) {
+	all := madeUp()
+	for _, p := range all {
+		// In a wide window its details take the place of the list.
+		text := screenText(t, shown(150, 45, []status.Provider{p}))
+		contains(t, text, "╭─┐"+p.Name+"┌", "last read")
+		lacks(t, text, "┐providers┌", "▌", "⏎ for all")
+		for _, s := range p.Spend {
+			contains(t, text, status.Money(s.Total[2].Value, s.Currency), "┐spend per day (UTC)┌")
+		}
+		if n := strings.Count(text, "resets in"); n != len(p.Quotas) {
+			t.Errorf("%s: %d quotas, not %d, in\n%s", p.Name, n, len(p.Quotas), text)
+		}
+
+		// Narrower there is only the list.
+		text = screenText(t, shown(besideFrom-1, 45, []status.Provider{p}))
+		contains(t, text, "┐providers┌", "▌ "+p.Name)
+		lacks(t, text, "last read")
+
+		// So there is in a low window, but only if a chart fits under it and
+		// not under the details, or if they do not fit at all.
+		body := slices.DeleteFunc(details(p, 146, 150, testNow), func(l line) bool { return l == nil })
+		lists := 0
+		for h := 15; h > frameHeight; h-- {
+			text := screenText(t, shown(150, h, []status.Provider{p}))
+			fits := len(body)+2 <= h-1 // without the keys
+			chart := strings.Count(text, "╭─┐") > 1
+			if strings.Contains(text, "┐providers┌") {
+				if fits && !chart {
+					t.Errorf("%s: %d lines, the list without a chart in\n%s", p.Name, h, text)
+				}
+				if chart {
+					lists++
+				}
+			} else if !strings.Contains(text, "last read") {
+				t.Errorf("%s: %d lines, no details in\n%s", p.Name, h, text)
+			}
+		}
+		if lists == 0 {
+			t.Errorf("%s: never the list with a chart", p.Name)
+		}
+	}
+
+	// Its bars are as wide as the window, and its page is still there.
+	m := shown(200, 45, all[:1])
+	longest := 0
+	for _, l := range strings.Split(screenText(t, m), "\n") {
+		if strings.Contains(l, "74%  resets in") {
+			longest = strings.Count(l, "■")
+		}
+	}
+	if longest < 2*maxBar {
+		t.Errorf("a bar of %d cells in\n%s", longest, screenText(t, m))
+	}
+	press(m, "enter")
+	contains(t, screenText(t, m), "esc back", "resets in 1h 20m")
+
+	// Without values it says how to get them.
+	none := status.Provider{ID: "claude", Name: "Claude Code", Hint: "run burntop setup claude"}
+	contains(t, screenText(t, shown(150, 45, []status.Provider{none})), "╭─┐Claude Code┌", "no data yet: run burntop setup claude")
+
+	// With another one there is the list again.
+	contains(t, screenText(t, shown(150, 45, all[:2])), "┐providers┌", "╮╭─┐Claude Code┌")
+}
+
+func TestASingleProviderInALowWindow(t *testing.T) {
+	nano := madeUp()[1:2]
+	// First go the empty lines, then the limits, and only then the details.
+	for _, c := range []struct {
+		height                int
+		details, empty, limit bool
+	}{{45, true, true, true}, {30, true, false, true}, {24, true, false, false}, {18, true, false, false}, {17, false, false, false}} {
+		text := screenText(t, shown(150, c.height, nano))
+		contains(t, text, "┐spend per day (UTC)┌", "$7.10")
+		_, first, _ := strings.Cut(text, "┌")
+		top, _, _ := strings.Cut(first, "╰")
+		for what, got := range map[string][2]bool{
+			"details":     {strings.Contains(text, "  work ") && strings.Contains(text, "last read"), c.details},
+			"empty lines": {strings.Contains(top, "│"+strings.Repeat(" ", 148)+"│"), c.empty},
+			"limits":      {strings.Contains(text, "┐NanoGPT week┌"), c.limit},
+		} {
+			if got[0] != got[1] {
+				t.Errorf("%d lines: %s is %v in\n%s", c.height, what, got[0], text)
+			}
+		}
+	}
+}
+
+func TestASingleProviderWithMissingData(t *testing.T) {
+	spend := spending("USD", false, [3]money.Micros{420_000, 2_650_000, 8_250_000}, 420_000)
+	euro := spend
+	euro.Currency = "EUR"
+	for name, c := range map[string]struct {
+		view  store.View
+		spend []status.Spend
+		want  []string
+	}{
+		"nothing":         {store.View{Reads: reads("quota")}, nil, []string{"│ unknown  "}},
+		"no quota":        {store.View{Reads: reads("quota"), Subscription: subscription(provider.SubActive, "Plan")}, nil, []string{"Plan", "quota unknown"}},
+		"no subscription": {store.View{Reads: reads("quota"), Subscription: subscription(provider.SubInactive, "")}, nil, []string{"no subscription"}},
+		"no balance":      {store.View{Reads: reads("spend")}, []status.Spend{spend}, []string{"$8.25", "balance unknown"}},
+		"no spend":        {store.View{Reads: reads("balance"), Balances: []store.Balance{balance("USD", 7_100_000)}}, nil, []string{"balance $7.10", "spend unknown"}},
+		"two currencies": {store.View{Reads: reads("balance"), Balances: []store.Balance{balance("USD", 7_100_000)}}, []status.Spend{euro},
+			[]string{"balance EUR unknown", "spend USD unknown"}},
+	} {
+		p := status.Provider{ID: "made-up", Name: "Made up", View: c.view, Spend: c.spend}
+		text := screenText(t, shown(150, 45, []status.Provider{p}))
+		contains(t, text, append(c.want, "╭─┐Made up┌")...)
+		if name == "nothing" {
+			continue
+		}
+		lacks(t, text, "│ unknown  ")
+	}
+	// What is known has no such line.
+	for _, p := range madeUp() {
+		lacks(t, screenText(t, shown(150, 45, []status.Provider{p})), "unknown")
+	}
 }
 
 func TestTheChartOfTheSpend(t *testing.T) {

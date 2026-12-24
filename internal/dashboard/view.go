@@ -22,7 +22,7 @@ const (
 	headerFrom = 16
 	// From this width on, the details are beside the list.
 	besideFrom = 140
-	// How high the spend stays when the details beside the list are long.
+	// How high the limits or the spend stay when the details are long.
 	comfortChart = 12
 	// From this height under the list there are the limits as well as the
 	// spend, and from spendFrom the spend alone.
@@ -72,7 +72,7 @@ func (m *model) lines() []line {
 	switch {
 	case m.screen == detailScreen && m.cursor < len(m.providers):
 		p := m.providers[m.cursor]
-		lines = m.page(textLine(p.Name, bold), w, h, func(inner int) []line { return details(p, inner, m.opts.now()) })
+		lines = m.page(textLine(p.Name, bold), w, h, func(inner int) []line { return details(p, inner, maxBar, m.opts.now()) })
 	case m.screen == helpScreen:
 		lines = m.page(textLine("help", bold), w, h, help)
 	default:
@@ -151,11 +151,16 @@ func framed(w, h int) bool { return w >= frameWidth && h >= frameHeight }
 // wide window, and the limits and the spend under them. Too low a window loses
 // those first, then the empty lines, and then scrolls.
 func (m *model) list(w, h int) []line {
+	if len(m.providers) == 1 {
+		if lines := m.single(w, h); lines != nil {
+			return lines
+		}
+	}
 	listed, inner, border := w, w, 0
 	beside := false
 	if framed(w, h) {
 		border = 2
-		beside = w >= besideFrom && len(m.providers) > 0
+		beside = w >= besideFrom && len(m.providers) > 1
 		if beside {
 			listed = w * 3 / 5
 		}
@@ -184,13 +189,9 @@ func (m *model) list(w, h int) []line {
 			// does not move with the selection.
 			longest := 0
 			for _, p := range m.providers {
-				longest = max(longest, len(details(p, w-listed-4, now)))
+				longest = max(longest, len(details(p, w-listed-4, maxBar, now)))
 			}
-			keep := comfortChart
-			if len(m.limits(w)) > 0 && m.chartTotal().found {
-				keep = limitsFrom
-			}
-			wanted = max(wanted, min(longest+border, h-keep))
+			wanted = max(wanted, min(longest+border, h-m.comfort(w)))
 		}
 		if under = m.under(w, h-wanted); under != nil {
 			tall = wanted
@@ -215,6 +216,52 @@ func (m *model) list(w, h int) []line {
 		out = join(out, m.panel(w-listed, tall, now))
 	}
 	return append(out, under...)
+}
+
+// single is the only provider in a wide window: its details take the place of
+// the list, which would repeat them. In a low window they lose the empty lines.
+// It is nil if they do not fit, or if only the list leaves room for a chart.
+func (m *model) single(w, h int) []line {
+	if w < besideFrom {
+		return nil
+	}
+	p, now := m.providers[0], m.opts.now()
+	body := details(p, w-4, w, now)
+	if missing := unknowns(p); missing != nil {
+		if len(body) > 0 {
+			body = append(body, nil)
+		}
+		body = append(body, missing...)
+	}
+	if len(body)+2 > h-m.comfort(w) {
+		body = slices.DeleteFunc(body, func(l line) bool { return l == nil })
+	}
+	tall := len(body) + 2
+	if tall > h {
+		return nil
+	}
+	under := m.under(w, h-tall)
+	if under == nil {
+		listed, _, _ := m.entries(w-4, false, now)
+		if m.under(w, h-len(listed)-2) != nil {
+			return nil
+		}
+		tall = h
+	}
+	return append(box(textLine(p.Name, bold), nil, fill(body, tall-2), w, listRole, false, false), under...)
+}
+
+// comfort is how many lines the limits and the spend get before long details
+// take more: beside the list they are cut, alone they lose the empty lines.
+func (m *model) comfort(w int) int {
+	limits, spend := len(m.limits(w)) > 0, m.chartTotal().found
+	switch {
+	case limits && spend:
+		return limitsFrom
+	case limits || spend:
+		return comfortChart
+	}
+	return 0
 }
 
 // under is what goes below the list in h lines: the limits over time, and the
@@ -267,7 +314,7 @@ func (m *model) spend(t total, w, h int) []line {
 // not fit is in the full page.
 func (m *model) panel(w, h int, now time.Time) []line {
 	p := m.providers[m.cursor]
-	body := details(p, w-4, now)
+	body := details(p, w-4, maxBar, now)
 	room := h - 2
 	if len(body) > room {
 		body = slices.DeleteFunc(body, func(l line) bool { return l == nil })
