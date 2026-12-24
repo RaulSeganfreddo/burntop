@@ -26,7 +26,7 @@ go build -o burntop .
 
 - `doctor` checks that every source answers.
 - `collect` reads balance, spend and quotas once and saves them. You can run it from a timer: it prints no values, and exits with an error if something could not be read.
-- `status` shows the saved values with their age, without using the network.
+- `status` shows the saved values with their age, without using the network. `status --json` gives them to other programs: amounts are in millionths of the currency, times in UTC, and what is not known is `null`. New fields can appear; `version` changes only if a field is removed or changes meaning.
 
 Without a configuration file, burntop reads the keys from `NANOGPT_API_KEY`, `DEEPSEEK_API_KEY` and `MISTRAL_API_KEY`, and skips the providers whose key is not set. `doctor` reports the HTTP status, field names and types, never keys or values. No request uses a model.
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 func TestRunWithoutAValidCommand(t *testing.T) {
 	for _, args := range [][]string{
 		nil, {"madeup"}, {"doctor", "extra"},
+		{"status --json"}, {"status", "json"}, {"status", "--json", "extra"}, {"collect", "--json"},
 		{"setup"}, {"setup", "madeup"}, {"setup", "claude", "extra"},
 		{"ingest"}, {"ingest", "madeup"}, {"ingest", "claude-statusline", "extra"},
 		{"ingest", "claude-statusline", "--then"}, {"ingest", "claude-statusline", "--then", "true", "extra"},
@@ -122,6 +124,11 @@ func TestIngestThenStatus(t *testing.T) {
 		if code != 0 || !strings.Contains(stdout.String(), want) {
 			t.Errorf("status: code %d, no %q in %q, stderr %q", code, want, stdout.String(), stderr.String())
 		}
+	}
+	stdout.Reset()
+	code = run([]string{"status", "--json"}, strings.NewReader(""), &stdout, &stderr)
+	if text := stdout.String(); code != 0 || !json.Valid([]byte(text)) || !strings.Contains(text, `"used_percent": 23.5`) {
+		t.Errorf("status --json: code %d, %q, stderr %q", code, text, stderr.String())
 	}
 }
 

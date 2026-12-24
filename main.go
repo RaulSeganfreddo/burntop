@@ -22,7 +22,8 @@ const usage = `Usage: burntop <command>
 
 Commands:
   collect  Read every provider that is on and save the values
-  status   Show the saved values, without reading them again
+  status [--json]
+           Show the saved values, without reading them again
   doctor   Try every source and report the outcome, without keys or values
   setup claude
            Add burntop to the status line of Claude Code, after asking
@@ -36,7 +37,10 @@ func main() {
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	asJSON := slices.Equal(args, []string{"status", "--json"})
 	switch {
+	case asJSON:
+		args = args[:1]
 	case slices.Equal(args, []string{"setup", "claude"}):
 		if err := claude.Setup(stdin, stdout, claude.SetupOptions{}); err != nil {
 			fmt.Fprintf(stderr, "burntop: %v\n", err)
@@ -53,7 +57,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "collect", "status", "doctor":
-		ok, err := command(context.Background(), args[0], stdout)
+		ok, err := command(context.Background(), args[0], asJSON, stdout)
 		if err != nil {
 			fmt.Fprintf(stderr, "burntop: %v\n", err)
 		}
@@ -72,7 +76,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // command runs a command that needs the configuration. It returns false if a
 // provider could not be read, which the command has already explained.
-func command(ctx context.Context, name string, stdout io.Writer) (bool, error) {
+func command(ctx context.Context, name string, asJSON bool, stdout io.Writer) (bool, error) {
 	path, err := config.DefaultPath()
 	if err != nil {
 		return false, err
@@ -101,6 +105,9 @@ func command(ctx context.Context, name string, stdout io.Writer) (bool, error) {
 	providers, err := status.Load(ctx, cfg, st, now)
 	if err != nil {
 		return false, err
+	}
+	if asJSON {
+		return true, status.WriteJSON(stdout, providers, now)
 	}
 	return true, status.Write(stdout, providers, now)
 }
